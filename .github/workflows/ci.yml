@@ -22,6 +22,69 @@ jobs:
       - run: cargo test --release --no-default-features --locked
       - name: Verify simulation presets without a display
         run: cargo run --release --no-default-features --locked -- --verify
+      - name: Test reference events and archive solver replay
+        run: |
+          mkdir laboratory
+          bin=target/release/collider
+          "$bin" generator examples/generator/events.hepmc --reference examples/generator/reference.json > laboratory/generator.json
+          "$bin" detector --config examples/detector/curved.json --steps examples/detector/curved.csv --output laboratory/hits.csv > laboratory/digitization.json
+          "$bin" reconstruction --hits laboratory/hits.csv --bz 2 --truth examples/detector/truth.csv --display laboratory/event.html --output laboratory/tracks.json
+          "$bin" optics examples/optics/fodo.json --output laboratory/optics.json
+          "$bin" uncertainty --experiment examples/uncertainty/rotation.json --strict --output laboratory/rotation.json
+          "$bin" --demo annihilation --steps 119 --checkpoint laboratory/partial.qck
+          "$bin" --resume laboratory/partial.qck --steps 182 --checkpoint laboratory/resumed.qck
+          "$bin" --demo annihilation --steps 301 --checkpoint laboratory/full.qck
+          cmp laboratory/resumed.qck laboratory/full.qck
+          git ls-files -z Cargo.lock examples schema | xargs -0 sha256sum > laboratory/inputs.sha256
+          sha256sum "$bin" > laboratory/binary.sha256
+          { git rev-parse HEAD; rustc -Vv; uname -sr; lscpu; } > laboratory/environment.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: laboratory-${{ github.sha }}
+          path: laboratory/
+      - name: Measure fixed-density plasma performance
+        shell: bash
+        env:
+          RAYON_NUM_THREADS: '2'
+        run: |
+          mkdir performance
+          command=(target/release/collider --bench --steps 50 --seed 42)
+          {
+            echo "commit=$GITHUB_SHA runner=$RUNNER_OS/$RUNNER_ARCH"
+            echo "RAYON_NUM_THREADS=$RAYON_NUM_THREADS ${command[*]}"
+            rustc -Vv
+            uname -sr
+            lscpu
+          } > performance/environment.txt
+          "${command[@]}" | tee performance/benchmark.txt
+          tail -n +2 performance/benchmark.txt > performance/benchmark.csv
+          test -s performance/benchmark.csv
+          for scenario in dense sparse reactive; do
+            /usr/bin/time -v -o "performance/$scenario-resources.txt" target/release/collider --bench --particles 100000 --workload "$scenario" --steps 100 > "performance/$scenario.txt"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: performance-${{ github.sha }}
+          path: performance/
+          if-no-files-found: error
+
+  cms:
+    name: Pinned CMS Open Data regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          curl --retry 3 --max-time 120 -fLsS https://opendata.cern.ch/record/700/files/MuRun2010B.csv -o pairs.csv
+          echo '47d09d16c01db9a45ce349c9730f032fdd22bf27980ecf524e7fb1fd84572cdb  pairs.csv' | sha256sum -c -
+          cargo run --release --locked --no-default-features -- validation --input pairs.csv --output cms.json --plot cms.svg
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cms-${{ github.sha }}
+          path: |
+            cms.json
+            cms.svg
 
   default:
     name: Default release tests

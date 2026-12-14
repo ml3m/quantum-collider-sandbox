@@ -5,11 +5,13 @@ use crate::{
     reaction,
 };
 use glam::DVec3;
-use rand::{Rng, SeedableRng, rngs::SmallRng};
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha12Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const C: f64 = 30.;
+pub mod checkpoint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -98,7 +100,7 @@ impl Stats {
         ]
     }
 }
-#[derive(Default, Debug, Clone, Copy, Serialize)]
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Counters {
     pub elastic: usize,
     pub decays: usize,
@@ -128,7 +130,7 @@ pub struct World {
     pub id: Vec<u64>,
     pub flashes: Vec<(DVec3, f64)>,
     next_id: u64,
-    rng: SmallRng,
+    rng: ChaCha12Rng,
     mass: Vec<f64>,
     charge: Vec<f64>,
     fields: Vec<Field>,
@@ -151,6 +153,12 @@ fn velocity(p: DVec3, m: f64, rel: bool) -> DVec3 {
 }
 
 impl World {
+    /// Wall time spent rebuilding neighbor lists since creation or restore.
+    /// Timing is diagnostic only and is excluded from deterministic checkpoints.
+    pub fn rebuild_time(&self) -> std::time::Duration {
+        self.neighbors.rebuild_time
+    }
+
     pub fn new(cfg: Config, seed: u64) -> Self {
         Self {
             cfg,
@@ -164,7 +172,7 @@ impl World {
             id: vec![],
             flashes: vec![],
             next_id: 0,
-            rng: SmallRng::seed_from_u64(seed),
+            rng: ChaCha12Rng::seed_from_u64(seed),
             mass: vec![],
             charge: vec![],
             fields: vec![],
@@ -191,6 +199,41 @@ impl World {
     pub fn invalidate(&mut self) {
         self.cached = None;
         self.neighbors.invalidate();
+    }
+    /// Replace a particle by stable ID. Validate the full edit before changing any state.
+    pub fn edit_particle(
+        &mut self,
+        id: u64,
+        kind: usize,
+        x: DVec3,
+        p: DVec3,
+        frozen: bool,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            kind < crate::catalog::NUM_PARTICLES,
+            "Unknown particle species"
+        );
+        anyhow::ensure!(
+            x.is_finite() && x.abs().max_element() <= self.cfg.half,
+            "Position outside the box"
+        );
+        anyhow::ensure!(
+            p.length_squared().is_finite() && (species(kind).mass > 0. || p.length_squared() > 0.),
+            "Invalid momentum"
+        );
+        let i = self
+            .id
+            .iter()
+            .position(|&k| k == id)
+            .ok_or_else(|| anyhow::anyhow!("Particle is no longer present"))?;
+        self.kind[i] = kind;
+        self.mass[i] = species(kind).mass;
+        self.charge[i] = species(kind).charge;
+        self.x[i] = x;
+        self.p[i] = p;
+        self.frozen[i] = frozen;
+        self.invalidate();
+        Ok(())
     }
     pub fn push(&mut self, kind: usize, x: DVec3, p: DVec3) -> usize {
         let s = species(kind);

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "demo": "minimal",
+  "particles": 1,
+  "seed": 42,
+  "steps": 10,
+  "config": {
+    "dt": 0.1,
+    "coulomb": 0,
+    "relativistic": false,
+    "magnetic": [0, 0, 1]
+  }
+}

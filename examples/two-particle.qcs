@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "seed": 7,
+  "steps": 250,
+  "config": {
+    "dt": 0.001,
+    "coulomb": 0.5,
+    "magnetic": [0, 0, 0.1]
+  },
+  "particles": [
+    {"kind": 26, "position": [-2, 0, 0], "momentum": [1, 0, 0], "frozen": false},
+    {"kind": 27, "position": [2, 0, 0], "momentum": [0, 0, 0], "frozen": true}
+  ]
+}

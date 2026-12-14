@@ -25,11 +25,35 @@ cargo run --release --locked --no-default-features -- --experiment examples/plas
 
 Choose fresh filenames. `--steps` runs headlessly unless capturing a PNG. `--log-physics` writes JSONL under `data/logs/`. `--data` imports a CSV or HDF5 event. HDF5 exports also preserve configuration, time and step. Loading starts fresh counters, RNG and particle IDs. Use the same build, seed and experiment manifest to reproduce a run from the beginning.
 
+## Laboratory workflows
+
+Use `target/release/collider` as `bin` below. The [laboratory roadmap](docs/roadmap.md) lists the evidence and validation limits for each workflow.
+
+```sh
+bin=target/release/collider
+out=$(mktemp -d)
+"$bin" --scenario examples/gas.qcs --checkpoint "$out/run.qck"
+"$bin" --resume "$out/run.qck" --steps 40 --save-scenario "$out/new.qcs"
+"$bin" uncertainty --experiment "$out/new.qcs" --seeds 11,22,33 --output "$out/study.json"
+"$bin" detector --config examples/detector/curved.json --steps examples/detector/curved.csv --output "$out/hits.csv"
+"$bin" reconstruction --hits "$out/hits.csv" --bz 2 --truth examples/detector/truth.csv --display "$out/event.html" --output "$out/tracks.json"
+```
+
+An editable [`.qcs` scenario](docs/experiments.md) specifies initial conditions, seed and duration. A `.qck` checkpoint resumes the solver at the exact saved step on the same build. **Open** accepts both formats and event files. **Save scenario** starts a new experiment from the current particles; **Save checkpoint** preserves the solver stream.
+
+Physical-unit workflows run separately: [CMS dimuon spectra](docs/validation.md), [HepMC3 and PYTHIA](docs/generator.md), [optics and field slices](docs/optics.md), [detector digitization](docs/detector.md) and [reconstruction](docs/reconstruction.md). The [uncertainty study](docs/uncertainty.md) and [GPU plasma benchmark](docs/compute.md) use the sandbox's reduced units. See [distribution](docs/releases.md) for builds and CI artifacts.
+
 ## Workspace
 
 ![Dockable physics and measurement tabs](assets/workspace.jpg)
 
-Drag tabs to regroup them. **Layout** restores the dock. **Physics** edits the model. **Source** adds particles or builds a fixed-density plasma. **Rendering** controls camera, filtering and slices. **Measurements** plots energy against simulation time. **Inspector** selects and holds particles by stable ID. Holding leaves stored momentum intact. Parameter edits, injection and holding can change conservation diagnostics.
+Drag tabs to regroup them. **Layout** restores the dock. **Physics** edits the model. **Source** controls seeded pulses, beam geometry, population and fixed-density plasma. **Rendering** controls camera, filtering and slices. **Measurements** plots energy against simulation time. Click a particle or a phase-space point in **Analysis**, then use **Edit** to inspect or change the particle by stable ID. Holding leaves stored momentum intact. Parameter edits, injection and holding can change conservation diagnostics.
+
+**Timeline** records up to 600 frames or 128 MiB of solver states. Seeking pauses, clears pending injections and resets the measurement history. Recording again replaces later frames. Export replays the stored states with the current view at 1080p or 4K, without the UI. Batch rendering uses the same GPU passes, needs no window and writes a step/time index alongside the PNGs:
+
+```sh
+target/release/collider --demo cluster --steps 600 --sequence cluster-frames --frame-stride 10 --uhd
+```
 
 | Keys | Action |
 |---|---|
@@ -37,7 +61,7 @@ Drag tabs to regroup them. **Layout** restores the dock. **Physics** edits the m
 | 1–5 | Default, Rutherford, cyclotron, gas, central mass |
 | 6–9, 0 | Two beams, LHC illustration, annihilation, playground, virial cluster |
 | Tab, P, E | Next particle, pin, export to `data/exports/` |
-| G, C, B | Toggle beam, inject proton pair of opposite charges, toggle central attraction |
+| G, C, B | Start continuous pulses or stop a train, inject a proton/antiproton pair, toggle central attraction |
 | T, F, Y | Trails, flashes, photons |
 | Drag, scroll | Orbit, zoom |
 
@@ -45,7 +69,7 @@ Small scenes use perspective by default. Cinematic mode exaggerates radii and us
 
 ![100,000 particles as a 32 cubed occupancy grid](assets/plasma.png)
 
-Voxels show log particle counts in occupied cells. Colors scale with the full visible population's peak count or 8, whichever is larger. The Z cut hides upper layers. `--density cells.csv --bins 32` exports **all** occupied bins in the box, independent of display filters, including indices, centers, count, number density, charge, rest mass and momentum sum. Voxelization measures the state and has no feedback into the equations.
+Color particles by species, speed, kinetic energy or charge. Voxels show count, density, charge, mass or kinetic energy. The count scale uses the peak before cutting or 8, whichever is larger. Cut along X, Y or Z or isolate one opaque layer. Translucent rendering approximates volume compositing; use an opaque slice for measurements. `--density cells.csv --bins 32` exports **all** occupied bins, independent of display filters, including indices, centers, count, number density, charge, rest mass and momentum sum. Voxelization has no feedback into the equations.
 
 ## What is modeled
 
@@ -74,7 +98,7 @@ Measured on a Ryzen 9 6900HS, 8 cores / 16 threads, Linux x86-64, rustc 1.100.1,
 | 50,000 | 2.979 | 2.709 | 3.500 | 335.67 | 352,161 | 11 | 6.038e-7 | 3.388e-12 |
 | 100,000 | 6.287 | 5.713 | 6.979 | 159.07 | 706,262 | 12 | 5.899e-7 | 1.410e-12 |
 
-Local tests passed with 56 checks in the default build and 48 headless. All 12 presets remained finite and in bounds for 2,000 steps. The maximum absolute K + U excursions were 7.816e-14 for cyclotron, 1.011e-3 for cluster and 4.217e-3 for 10k plasma. `--verify` checks bounds and finite state, and reports energy excursions without imposing a universal tolerance. The central mass captured one particle. Five electron–positron pairs annihilated. Rest-energy conversion, losses and drag change K + U. For quantitative work repeat with finer dt and check the target observable.
+All 12 presets remained finite and in bounds for 2,000 steps. `--verify` checks bounds and finite state, and reports energy excursions without imposing a universal tolerance. The central mass captured one particle. Five electron–positron pairs annihilated. Rest-energy conversion, losses and drag change K + U. For quantitative work repeat with finer dt and check the target observable.
 
 The uniform grid builds directed Verlet lists for Rayon blocks of 512 particles. A 25% skin amortizes rebuilds until any particle moves half the skin. At bounded density and fixed range this keeps expected work near linear. Dense systems can still be quadratic. A conservative upper bound of 256 million candidate visits rejects expensive grids before allocating lists. Reset after an interrupted step. For higher counts, profile rebuild spikes and memory bandwidth, test spatial sorting and GPU tiled evaluation against the direct-sum oracle. Long-range work would require a separately validated method such as particle mesh.
 

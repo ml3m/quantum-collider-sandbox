@@ -4,7 +4,9 @@
 use crate::catalog::{ELECTRON, PHOTON, PI_MINUS, PI_PLUS, PI_ZERO, POSITRON, species};
 use crate::sim::C;
 use glam::DVec3;
-use rand::{Rng, distr::Open01, rngs::SmallRng, seq::SliceRandom};
+#[cfg(test)]
+use rand::rngs::SmallRng;
+use rand::{Rng, distr::Open01, seq::SliceRandom};
 use std::f64::consts::TAU;
 
 fn mc(kind: usize) -> f64 {
@@ -31,7 +33,7 @@ fn choose<'a, T: AsRef<[usize]>>(
     incoming: &[usize],
     mass: f64,
     channels: &'a [(f64, T)],
-    rng: &mut SmallRng,
+    rng: &mut impl Rng,
 ) -> Option<&'a [usize]> {
     let conserved = numbers(incoming);
     let open = channels.iter().filter_map(|(weight, ids)| {
@@ -54,7 +56,7 @@ fn choose<'a, T: AsRef<[usize]>>(
     None
 }
 
-fn direction(rng: &mut SmallRng) -> DVec3 {
+fn direction(rng: &mut impl Rng) -> DVec3 {
     let z: f64 = rng.random_range(-1.0..1.0);
     let r = (1.0 - z * z).sqrt();
     let (sin, cos) = (TAU * rng.random::<f64>()).sin_cos();
@@ -63,7 +65,7 @@ fn direction(rng: &mut SmallRng) -> DVec3 {
 
 /// Split the current cluster into one daughter and a recoiling cluster,
 /// finishing with a two-body split into the last two real daughters.
-fn products(mut mass: f64, mut p: DVec3, ids: &[usize], rng: &mut SmallRng) -> Vec<(usize, DVec3)> {
+fn products(mut mass: f64, mut p: DVec3, ids: &[usize], rng: &mut impl Rng) -> Vec<(usize, DVec3)> {
     let mut result = Vec::with_capacity(ids.len());
     for (i, &kind) in ids[..ids.len() - 1].iter().enumerate() {
         let m = mc(kind);
@@ -95,7 +97,7 @@ fn products(mut mass: f64, mut p: DVec3, ids: &[usize], rng: &mut SmallRng) -> V
 }
 
 /// Sample a decay over a lab-frame time step using the parent's proper lifetime.
-pub fn decay(kind: usize, p: DVec3, dt: f64, rng: &mut SmallRng) -> Option<Vec<(usize, DVec3)>> {
+pub fn decay(kind: usize, p: DVec3, dt: f64, rng: &mut impl Rng) -> Option<Vec<(usize, DVec3)>> {
     let s = species(kind);
     let mass = mc(kind);
     if s.decays.is_empty() || mass == 0.0 || dt <= 0.0 || dt.is_nan() || !p.is_finite() {
@@ -129,7 +131,7 @@ pub fn collide(
     b: usize,
     pa: DVec3,
     pb: DVec3,
-    rng: &mut SmallRng,
+    rng: &mut impl Rng,
 ) -> Option<Vec<(usize, DVec3)>> {
     let s = species(a);
     if s.anti_id != Some(b) {

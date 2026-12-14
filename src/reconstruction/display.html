@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Collider · Event display</title>
+<style>
+body{margin:4vw auto;max-width:1120px;padding:0 3vw;background:#08101c;color:#dce8f6;font:16px system-ui;color-scheme:dark}
+header,nav,section{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:26px}h2{font:600 16px system-ui}select,button{padding:8px;font:inherit;background:#19293f;border:1px solid #364d68;border-radius:5px}button{cursor:pointer}button[aria-pressed=true]{color:#08101c;background:#64ddcd}article{flex:1;min-width:min(320px,100%)}svg{width:100%;background:#0d192b;border-radius:8px}text{fill:#b9cde3;font:13px monospace}circle{cursor:pointer;stroke:#08101c}circle:hover,circle:focus{stroke:white;stroke-width:2}p{color:#a9bfd6}strong{color:#64ddcd}b{color:#ffc56b}output{font:15px/1.6 monospace;white-space:pre-wrap}nav{margin:18px 0;max-height:140px;overflow:auto}
+</style>
+<header><h1>Collider / Track comparison</h1><label>Event <select id="events"></select></label></header>
+<nav id="tracks"></nav>
+<section><article><h2>Transverse hits · x, y (mm)</h2><svg id="xy" viewBox="0 0 500 330"></svg></article>
+<article><h2>Transverse momentum · GeV/c</h2><svg id="pt" viewBox="0 0 500 330"></svg></article></section>
+<p><strong>Measured hits and reconstructed pT</strong> &nbsp; / &nbsp; <b>Fitted arc and truth pT</b> &nbsp; / &nbsp; Gray: other tracks</p>
+<output id="details"></output>
+<p>Pick a hit, momentum marker or track to link both views. Arcs span the time-ordered hits. Truth supplies pT only. Missing values are omitted.</p>
+<script>
+const rows=__TRACKS__;
+const $=id=>document.getElementById(id), events=$('events'), xy=$('xy'), pt=$('pt');
+const aqua='#64ddcd', gold='#ffc56b', gray='#627e9e';
+for(const e of new Set(rows.map(r=>r.event)))events.add(new Option(e,e));
+function add(svg,tag,attrs,text){
+ const node=document.createElementNS(svg.namespaceURI,tag);
+ for(const [key,v] of Object.entries(attrs))node.setAttribute(key,v);
+ if(text!=null)node.textContent=text;svg.append(node);return node;
+}
+function dot(svg,cx,cy,fill,r,hit){
+ const node=add(svg,'circle',{cx,cy,fill,r:6,tabindex:0,role:'button','aria-label':`Track ${r.track}`});
+ node.onclick=()=>show(r,hit);node.onkeydown=e=>{if(e.key==='Enter')node.onclick()};
+}
+const fmt=v=>v==null?'—':v.toPrecision(7);
+let active;
+function show(selected,hit){
+ for(const id of ['tracks','xy','pt'])$(id).replaceChildren();
+ let extent=1, maxPt=0.001;
+ for(const r of active){
+  for(const [x,y] of r.hits)extent=Math.max(extent,Math.abs(x),Math.abs(y));
+  maxPt=Math.max(maxPt,r.truth||0,r.fit?.pt_gev||0);
+  const btn=document.createElement('button');btn.textContent=`Track ${r.track}`;btn.setAttribute('aria-pressed',r===selected);btn.onclick=()=>show(r);$('tracks').append(btn);
+ }
+ const k=135/extent, X=x=>250+k*x, Y=y=>160-k*y;
+ add(xy,'path',{d:'M15 160H485 M250 15V305',stroke:gray});
+ add(xy,'text',{x:385,y:181},`x ${extent.toPrecision(4)}`);add(xy,'text',{x:260,y:26},`y ${extent.toPrecision(4)}`);
+ const px=v=>68+390*v/maxPt;
+ for(let i=0;i<=4;i++){
+  const v=i*maxPt/4,x=px(v);
+  add(pt,'path',{d:`M${x} 22V290`,stroke:'#344863'});add(pt,'text',{x,y:310,'text-anchor':'middle'},v.toPrecision(3));
+ }
+ for(const [index,r] of active.entries()){
+  const on=r===selected, y=20+(index+.5)*266/active.length;
+  add(pt,'text',{x:8,y:y+4},`#${r.track}`);
+  if(r.truth!=null)dot(pt,px(r.truth),y-7,on?gold:gray,r);
+  if(r.fit?.pt_gev!=null)dot(pt,px(r.fit.pt_gev),y+7,on?aqua:gray,r);
+  if(r.fit){
+   const [cx,cy]=r.fit.center_mm, radius=r.fit.radius_mm, points=[];
+   let prev;
+   for(const [x,y] of r.hits){
+    const angle=Math.atan2(y-cy,x-cx);
+    if(prev!=null){const delta=Math.atan2(Math.sin(angle-prev),Math.cos(angle-prev));
+     for(let i=0;i<=32;i++){const a=prev+delta*i/32;points.push(`${X(cx+radius*Math.cos(a))},${Y(cy+radius*Math.sin(a))}`)}}
+    prev=angle;
+   }
+   add(xy,'polyline',{points:points.join(' '),fill:'none',stroke:on?gold:gray,'stroke-width':2});
+  }
+  for(const h of r.hits)dot(xy,X(h[0]),Y(h[1]),h===hit?'white':on?aqua:gray,r,h);
+ }
+ const f=selected.fit;
+ $('details').textContent=`Track ${selected.track} · ${selected.hits.length} hits · charge ${f?.charge_e??'—'} e\nReconstructed pT ${fmt(f?.pt_gev)} · truth ${fmt(selected.truth)} GeV/c · radial RMS ${fmt(f?.radial_rms_mm)} mm`+
+ (hit?`\nLayer ${hit[3]} · xyz (${hit.slice(0,3).join(', ')}) mm · ${hit[4]} ns · ${hit[5]} GeV`:'');
+}
+events.onchange=()=>{active=rows.filter(r=>r.event===events.value);show(active[0])};events.onchange();
+</script></html>

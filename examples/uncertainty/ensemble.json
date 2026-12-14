@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "demo": "plasma",
+  "particles": 32,
+  "seed": 0,
+  "steps": 12,
+  "config": {
+    "dt": 0.002,
+    "soft": 0.25,
+    "cutoff": 1.5
+  }
+}

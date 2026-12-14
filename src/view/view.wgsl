@@ -96,6 +96,7 @@ struct Sprite {
     @location(1) color: vec4f,
     @location(2) size: f32,
     @location(3) eye: vec3f,
+    @location(4) scalar: f32,
 }
 
 @vertex fn sprite(inst: Instance) -> Sprite {
@@ -119,7 +120,7 @@ struct Sprite {
         }
     }
     let p = center + vec3f(uv * abs(size), 0);
-    return Sprite(project(p), uv, inst.color, size, eye);
+    return Sprite(project(p), uv, inst.color, size, eye, inst.end.x);
 }
 
 struct Hit {
@@ -152,7 +153,7 @@ fn lit_sphere(v: Sprite) -> Hit {
     let diffuse = smoothstep(-0.32, 1.0, ndl);
     let bounce = saturate(dot(n, vec3f(-0.68, -0.67, 0.25)));
     let albedo = v.color.rgb;
-    var color = albedo * (vec3f(0.135, 0.145, 0.215) + vec3f(1.0, 0.96, 0.88) * diffuse);
+    var color = albedo * (vec3f(0.195, 0.204, 0.288) + vec3f(1.0, 0.96, 0.88) * diffuse);
     color += albedo * vec3f(0.10, 0.16, 0.30) * bounce * bounce;
     let rim = pow(1.0 - facing, 2.6);
     let edge = mix(vec3f(0.42, 0.63, 1.0), vec3f(1.0, 0.92, 0.76), diffuse);
@@ -162,7 +163,11 @@ fn lit_sphere(v: Sprite) -> Hit {
     let h = saturate(dot(n, normalize(key + view)));
     color += mix(albedo, vec3f(1), 0.52) * (0.23 * pow(h, 19.0));
     color += vec3f(1.0, 0.98, 0.94) * (0.72 * sqrt(gloss / 165.0) * pow(h, gloss));
+    // A narrow cool strip light catches the edge opposite the warm key.
+    let strip = saturate(dot(n, normalize(vec3f(-0.92, 0.16, 0.33))));
+    color += mix(albedo, vec3f(0.59, 0.84, 1.0), 0.65) * (0.42 * pow(strip, 12.0));
     color *= 1.0 - 0.28 * smoothstep(0.92, 1.94, w);
+    color = mix(color, albedo, 0.8 * v.scalar);
     let coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r2);
     return Hit(output_color(color, coverage), 1.0 - NEAR / w);
 }
@@ -170,13 +175,16 @@ fn lit_sphere(v: Sprite) -> Hit {
 @fragment fn sphere(v: Sprite) -> Hit {
     if camera.cinematic > 0.5 { return lit_sphere(v); }
     let r2 = dot(v.uv, v.uv);
-    let aa = min(1.0, fwidth(r2));
+    let aa = clamp(0.65 * fwidth(r2), 0.00001, 1.0);
     if r2 >= 1.0 { discard; }
     let n = vec3f(v.uv, sqrt(1.0 - r2));
     let diffuse = max(0.0, dot(n, LIGHT));
     let spec = pow(max(0.0, dot(n, normalize(LIGHT + vec3f(0, 0, 1)))), 24.0);
     let rim = (1.0 - n.z) * (1.0 - n.z);
-    let color = v.color.rgb * (0.52 + 0.66 * diffuse) + vec3f(0.52 * spec + 0.23 * rim);
+    let bounce = saturate(dot(n, vec3f(0.67, -0.67, 0.32)));
+    let shaded = v.color.rgb * (0.44 + 0.78 * diffuse) + vec3f(0.50 * spec + 0.24 * rim)
+        + vec3f(0.12, 0.19, 0.35) * pow(bounce, 5.0);
+    let color = mix(shaded, v.color.rgb, 0.8 * v.scalar);
     let coverage = 1.0 - smoothstep(1.0 - aa, 1.0, r2);
     // The hemisphere projects toward the camera (+Z), so overlapping
     // billboards intersect at their true surfaces, even for unequal radii.
@@ -193,13 +201,30 @@ fn lit_sphere(v: Sprite) -> Hit {
     let offset = normal + camera.rotation[(face + 1u) % 3u] * uv.x
                         + camera.rotation[(face + 2u) % 3u] * uv.y;
     let p = camera.rotation * inst.center_size.xyz + offset * inst.center_size.w;
-    let shade = 0.71 + 0.37 * dot(normal, LIGHT);
-    return Vertex(orthographic(p), uv, vec4f(inst.color.rgb * shade, 1), 0.0);
+    let shade = 0.88 + 0.16 * dot(normal, LIGHT);
+    return Vertex(orthographic(p), uv, vec4f(inst.color.rgb * shade, inst.color.a), f32(face));
 }
 
 @fragment fn surface(v: Vertex) -> @location(0) vec4f {
-    let edge = smoothstep(0.89, 1.0, max(abs(v.uv.x), abs(v.uv.y)));
-    return output_color(v.color.rgb + vec3f(0.09 * edge), 1.0);
+    let d = max(abs(v.uv.x), abs(v.uv.y));
+    let bevel = clamp(0.75 * fwidth(d), 0.025, 0.18);
+    let edge = smoothstep(1.0 - bevel, 1.0, d);
+    if v.color.a < 1.0 {
+        let face = u32(round(v.size));
+        // In local cube coordinates the fragment lies on the entry face.
+        // Intersect the parallel ray with the three possible exit planes and
+        // attenuate over the distance inside the cell in units of edge length.
+        let eye = vec3f(camera.rotation[(face + 1u) % 3u].z,
+                        camera.rotation[(face + 2u) % 3u].z,
+                        camera.rotation[face].z);
+        let chord = vec3f(1.0 + sign(eye.xy) * v.uv, 2.0) / max(abs(eye), vec3f(1e-6));
+        let path = max(0.0, 0.5 * min(chord.x, min(chord.y, chord.z)));
+        // The three camera-facing faces overlap in projection. Distribute
+        // optical depth between them to keep their combined opacity stable.
+        let alpha = 1.0 - pow(1.0 - v.color.a, path / 3.0);
+        return output_color(v.color.rgb, alpha);
+    }
+    return output_color(v.color.rgb + vec3f(0.13 * edge), 1.0);
 }
 
 @vertex fn line(inst: Instance) -> Vertex {
@@ -213,25 +238,24 @@ fn lit_sphere(v: Sprite) -> Hit {
     let side = vec2f(-delta.y, delta.x) * inverseSqrt(max(dot(delta, delta), 1e-20));
     let uv = QUAD[inst.vertex];
     var width = 0.5 * (inst.center_size.w + 1.0);
-    if camera.cinematic > 0.5 {
-        // History alpha follows the age of each segment. Include room for
-        // a soft fringe outside the tapered core.
-        width = 0.5 * inst.center_size.w * (0.32 + 0.88 * sqrt(inst.color.a)) + 2.0;
+    let trail = inst.center_size.w < 0.0;
+    if trail {
+        width = -0.5 * inst.center_size.w * (0.28 + 0.92 * sqrt(inst.color.a)) + 5.0;
     }
     let p = select(start, end, uv.x > 0.0);
     let offset = side * width * camera.world_per_point * uv.y * p.w * camera.scale.xy;
-    return Vertex(p + vec4f(offset, 0, 0), uv, inst.color, width);
+    return Vertex(p + vec4f(offset, 0, 0), uv, inst.color, select(width, -width, trail));
 }
 
 @fragment fn stroke(v: Vertex) -> @location(0) vec4f {
-    if camera.cinematic > 0.5 {
-        let d = abs(v.uv.y) * v.size;
-        let radius = v.size - 2.0;
+    if v.size < 0.0 {
+        let d = abs(v.uv.y) * -v.size;
+        let radius = -v.size - 5.0;
         let core = saturate(radius + 0.5 - d) - saturate(0.5 - radius - d);
-        let halo = exp2(-1.4 * d * d) * 0.19;
+        let halo = exp2(-0.68 * d * d) * 0.34 + exp2(-0.145 * d * d) * 0.16;
         let brightness = sqrt(v.color.a);
-        let color = mix(v.color.rgb, vec3f(1), 0.22 * core * brightness);
-        return output_color(color, saturate((core + halo) * v.color.a * 1.12));
+        let color = mix(v.color.rgb, vec3f(1), 0.46 * core * brightness);
+        return output_color(color, saturate((core + halo) * v.color.a));
     }
     let coverage = clamp((1.0 - abs(v.uv.y)) * v.size, 0.0, 1.0);
     return output_color(v.color.rgb, v.color.a * coverage);

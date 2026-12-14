@@ -1,8 +1,7 @@
-use crate::{Args, sample, stamp, view::View};
+use crate::{Args, experiment, sample, stamp, view::View};
 use anyhow::Result;
 use clap::ValueEnum;
 use collider::{
-    catalog::{NUM_PARTICLES, PROTON_MASS_MEV, species},
     demo::Demo,
     events,
     sim::{Stats, World},
@@ -11,7 +10,9 @@ use eframe::egui::{self, Color32, DragValue, Key, RichText, Slider, Ui};
 use glam::DVec3;
 use std::{fs::File, path::Path, time::Instant};
 
+mod instruments;
 mod parameters;
+pub(crate) mod timeline;
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 const AQUA: Color32 = Color32::from_rgb(111, 199, 246);
 const GOLD: Color32 = Color32::from_rgb(255, 191, 103);
@@ -22,7 +23,9 @@ enum Tab {
     Rendering,
     Source,
     Measurements,
-    Inspector,
+    Edit,
+    Analysis,
+    Timeline,
     Controls,
 }
 fn workspace() -> DockState<Tab> {
@@ -31,7 +34,7 @@ fn workspace() -> DockState<Tab> {
     let [_, lower] = tree.split_below(
         NodeIndex::root(),
         0.55,
-        vec![Tab::Measurements, Tab::Inspector],
+        vec![Tab::Measurements, Tab::Analysis, Tab::Edit, Tab::Timeline],
     );
     let [_, help] = tree.split_below(lower, 0.8, vec![Tab::Controls]);
     tree[help].set_collapsed(true);
@@ -59,9 +62,27 @@ impl TabViewer for App {
                 parameters::physics(ui, &mut self.w.cfg, &mut self.steps, n)
             }
             Tab::Rendering => parameters::rendering(ui, &mut self.view, &self.w),
-            Tab::Source => self.source(ui),
+            Tab::Source => {
+                self.instruments.source(ui, &mut self.w);
+                if ui.button("Opposing proton / antiproton  C").clicked() {
+                    self.pair();
+                }
+                heading(ui, "POPULATION");
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(DragValue::new(&mut self.count).range(0..=2_000_000).speed(10));
+                    if ui.button("Resize box population").on_hover_text("Adds protons and antiprotons or removes particles. Box size stays fixed.").clicked() {
+                        self.w.resize(self.count);
+                        self.measure();
+                    }
+                    if ui.button("New fixed-density plasma").clicked() {
+                        self.set_preset(Demo::Plasma,Some(self.count.max(1)));
+                    }
+                });
+            }
+            Tab::Timeline => self.timeline_controls(ui),
             Tab::Measurements => self.monitor(ui),
-            Tab::Inspector => self.inspector(ui),
+            Tab::Edit => self.instruments.edit(ui, &mut self.w, &mut self.selected),
+            Tab::Analysis => self.instruments.analysis(ui, &self.w, &mut self.selected),
             Tab::Controls => {
                 egui::Grid::new("keys").show(ui, |ui| {
                     for (key, label) in [
@@ -152,7 +173,10 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
             if key(Key::Space) {
-                self.paused = !self.paused
+                self.paused = !self.paused;
+                if self.paused {
+                    self.measure();
+                }
             }
             if key(Key::R) {
                 self.reset(None)
@@ -161,7 +185,10 @@ impl eframe::App for App {
                 self.pair()
             }
             if key(Key::G) {
-                self.gun = !self.gun
+                self.instruments.toggle(&mut self.w);
+                if self.paused {
+                    self.measure();
+                }
             }
             if key(Key::T) {
                 self.view.trails = !self.view.trails
@@ -184,7 +211,10 @@ impl eframe::App for App {
                 self.w.frozen[i] = !self.w.frozen[i]
             }
             if key(Key::B) {
-                self.w.cfg.gm = if self.w.cfg.gm == 0. { 200. } else { 0. }
+                self.w.cfg.gm = if self.w.cfg.gm == 0. { 200. } else { 0. };
+                if self.paused {
+                    self.measure();
+                }
             }
             for (i, k) in [
                 Key::Num1,
@@ -207,16 +237,9 @@ impl eframe::App for App {
             }
         }
         if !self.paused {
-            if self.gun {
-                self.budget += self.rate * f64::from(elapsed.min(0.1));
-                while self.budget >= 1. {
-                    self.spawn(1);
-                    self.budget -= 1.;
-                }
-            }
             let t = Instant::now();
             for _ in 0..self.steps {
-                if let Err(e) = self.w.try_step() {
+                if let Err(e) = self.advance() {
                     self.paused = true;
                     self.message = e.to_string();
                     break;
@@ -235,20 +258,43 @@ impl eframe::App for App {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open…").clicked()
                         && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Scenarios and checkpoints", &["qcs", "qck"])
                             .add_filter("Particle events", &["csv", "h5", "hdf5"])
                             .pick_file()
                     {
-                        match events::load(&path, usize::MAX, 1., self.args.seed) {
+                        match open(&mut self.args, &path) {
                             Ok(w) => {
-                                self.args.data = Some(path);
-                                self.args.demo = None;
-                                self.args.scale = 1.;
-                                self.args.particles = None;
-                                self.origin = true;
                                 self.preset = None;
                                 self.replace(w);
                                 self.paused = true;
                             }
+                            Err(e) => self.message = format!("{e:#}"),
+                        }
+                    }
+                    if ui.button("Save scenario…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Quantum Collider scenario", &["qcs"])
+                            .set_file_name("experiment.qcs")
+                            .save_file()
+                    {
+                        match experiment::replace(
+                            &path,
+                            &self.w,
+                            self.args.seed,
+                            self.args.steps.unwrap_or(1000).max(1),
+                        ) {
+                            Ok(()) => self.message = format!("Saved {}", path.display()),
+                            Err(e) => self.message = format!("{e:#}"),
+                        }
+                    }
+                    if ui.button("Save checkpoint…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Quantum Collider checkpoint", &["qck"])
+                            .set_file_name("restart.qck")
+                            .save_file()
+                    {
+                        match collider::sim::checkpoint::save(&path, &self.w) {
+                            Ok(()) => self.message = format!("Saved {}", path.display()),
                             Err(e) => self.message = format!("{e:#}"),
                         }
                     }
@@ -257,7 +303,18 @@ impl eframe::App for App {
                     }
                     ui.separator();
                     egui::ComboBox::from_id_salt("preset")
-                        .selected_text(self.preset.map_or("Imported event", Demo::name))
+                        .selected_text(self.preset.map_or_else(
+                            || {
+                                if self.args.scenario.is_some() {
+                                    "Scenario"
+                                } else if self.args.resume.is_some() {
+                                    "Checkpoint"
+                                } else {
+                                    "Imported event"
+                                }
+                            },
+                            Demo::name,
+                        ))
                         .show_ui(ui, |ui| {
                             for &d in Demo::value_variants() {
                                 if ui
@@ -277,7 +334,7 @@ impl eframe::App for App {
                     }
                     if ui.button("Step").clicked() {
                         self.paused = true;
-                        match self.w.try_step() {
+                        match self.advance() {
                             Ok(()) => self.measure(),
                             Err(e) => self.message = e.to_string(),
                         }
@@ -360,12 +417,13 @@ impl eframe::App for App {
                         .show_close_buttons(false)
                         .show_inside(ui, self);
                     self.dock = Some(dock);
-                    if self.paused && cfg != self.w.cfg {
+                    let changed = self.instruments.take_changed();
+                    if self.paused && (cfg != self.w.cfg || changed) {
                         self.measure();
                     }
                 });
         }
-        let (rect, r) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
+        let (rect, r) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if r.dragged() {
             self.view.yaw += r.drag_delta().x * 0.008;
             self.view.pitch = (self.view.pitch + r.drag_delta().y * 0.008).clamp(-1.57, 1.57);
@@ -375,8 +433,64 @@ impl eframe::App for App {
                 * (ui.input(|i| i.smooth_scroll_delta.y) * 0.003).exp())
             .clamp(0.25, 12.);
         }
+        if r.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = r.interact_pointer_pos()
+            && let Some(id) = self.view.pick(&self.w, rect, pos)
+        {
+            self.selected = Some(id);
+        }
         self.view.paint(ui, rect, &self.w, self.index());
     }
+}
+
+fn open(args: &mut Args, path: &Path) -> Result<World> {
+    let ext = path.extension().unwrap_or_default();
+    let scenario = ext.eq_ignore_ascii_case("qcs");
+    let resume = ext.eq_ignore_ascii_case("qck");
+    let (w, steps, seed) = if scenario {
+        let (w, n, seed) = experiment::load(path)?;
+        (w, Some(n), seed)
+    } else if resume {
+        (collider::sim::checkpoint::load(path)?, None, args.seed)
+    } else {
+        (
+            events::load(path, usize::MAX, 1., args.seed)?,
+            None,
+            args.seed,
+        )
+    };
+    args.seed = seed;
+    args.steps = steps;
+    args.scenario = scenario.then(|| path.to_owned());
+    args.resume = resume.then(|| path.to_owned());
+    args.data = (!scenario && !resume).then(|| path.to_owned());
+    args.demo = None;
+    args.particles = None;
+    args.scale = 1.;
+    Ok(w)
+}
+
+#[test]
+fn reopening_and_replacing_keeps_the_source_and_metadata() -> Result<()> {
+    use clap::Parser;
+    let mut args = Args::parse_from(["collider"]);
+    let path = std::env::temp_dir().join(format!("scenario-{}.qcs", rand::random::<u64>()));
+    let csv = path.with_extension("csv");
+    let world = Demo::Gas.build(13, Some(12));
+    experiment::save(&path, &world, 55, 10)?;
+    assert!(experiment::replace(&path, &world, 61, 0).is_err());
+    open(&mut args, &path)?;
+    assert_eq!((args.seed, args.steps), (55, Some(10)));
+    experiment::replace(&path, &world, 61, 35)?;
+    open(&mut args, &path)?;
+    assert_eq!((args.seed, args.steps), (61, Some(35)));
+    events::save(&csv, &world, &[])?;
+    let event = open(&mut args, &csv)?;
+    assert!(args.scenario.is_none() && args.resume.is_none());
+    assert_eq!(args.initial()?.x, event.x);
+    std::fs::remove_file(csv)?;
+    std::fs::remove_file(path)?;
+    Ok(())
 }
 
 pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
@@ -409,9 +523,9 @@ pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
             let n = w.len();
             view.cinematic = !args.ortho && n < 2500;
             view.trails = n <= 4096;
-            let paused = args.screenshot.is_some();
+            let paused = args.screenshot.is_some() || args.resume.is_some();
             let preset = args.demo.or_else(|| {
-                if args.data.is_some() {
+                if args.data.is_some() || args.resume.is_some() || args.scenario.is_some() {
                     None
                 } else if args.particles.is_some() {
                     Some(Demo::Plasma)
@@ -431,6 +545,7 @@ pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
                 }
             }
             let clean = args.clean;
+            let instruments = instruments::Instruments::default();
             let mut app = App {
                 w,
                 view,
@@ -438,7 +553,7 @@ pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
                 log,
                 paused,
                 preset,
-                origin: true,
+                timeline: timeline::Timeline::default(),
                 history,
                 stats: Stats::default(),
                 last: Instant::now(),
@@ -448,16 +563,12 @@ pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
                 steps: if n > 2000 { 1 } else { 6 },
                 selected: None,
                 count: n,
-                kind: 26,
-                speed: 6.,
-                gun: false,
-                rate: 5.,
-                budget: 0.,
                 message: String::new(),
                 frames: 0,
                 clean,
                 capture: None,
                 metric: 0,
+                instruments,
             };
             app.frame_scene();
             Ok(Box::new(app))
@@ -476,7 +587,7 @@ struct App {
     log: Option<File>,
     paused: bool,
     preset: Option<Demo>,
-    origin: bool,
+    timeline: timeline::Timeline,
     history: Vec<[f64; 5]>,
     stats: Stats,
     last: Instant,
@@ -486,16 +597,12 @@ struct App {
     steps: u32,
     selected: Option<u64>,
     count: usize,
-    kind: usize,
-    speed: f64,
-    gun: bool,
-    rate: f64,
-    budget: f64,
     message: String,
     frames: usize,
     clean: bool,
     capture: Option<String>,
     metric: usize,
+    instruments: instruments::Instruments,
 }
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.);
@@ -514,30 +621,37 @@ impl App {
             1.
         };
     }
+    fn set_preset(&mut self, demo: Demo, count: Option<usize>) {
+        self.args.demo = Some(demo);
+        self.args.particles = count;
+        self.args.steps = None;
+        self.args.scenario = None;
+        self.args.resume = None;
+        self.args.data = None;
+        self.preset = Some(demo);
+        self.replace(demo.build(self.args.seed, count));
+    }
     fn reset(&mut self, demo: Option<Demo>) {
-        let w = if let Some(d) = demo {
-            self.preset = Some(d);
-            self.origin = false;
-            d.build(self.args.seed, None)
-        } else if self.origin {
-            match self.args.initial() {
-                Ok(w) => w,
-                Err(e) => {
-                    self.message = e.to_string();
-                    return;
-                }
-            }
+        if let Some(d) = demo {
+            return self.set_preset(d, None);
+        }
+        let loaded = if let Some(path) = self.args.scenario.clone() {
+            open(&mut self.args, &path)
         } else {
-            self.preset.unwrap().build(self.args.seed, None)
+            self.args.initial()
         };
-        self.replace(w);
+        match loaded {
+            Ok(w) => self.replace(w),
+            Err(e) => self.message = format!("{e:#}"),
+        }
     }
     fn replace(&mut self, w: World) {
         self.w = w;
+        self.instruments = instruments::Instruments::default();
         self.count = self.w.len();
         self.history.clear();
         self.selected = None;
-        self.gun = false;
+        self.timeline = timeline::Timeline::default();
         self.steps = if self.count > 2000 { 1 } else { 6 };
         self.view.reset();
         self.view.cinematic = !self.args.ortho && self.count < 2500;
@@ -583,64 +697,15 @@ impl App {
         }
     }
     fn pair(&mut self) {
+        if self.w.len() > 1_999_998 {
+            self.message = "Particle limit reached".into();
+            return;
+        }
         let x = DVec3::X * self.w.cfg.half.min(6.) * 0.8;
         self.w.add(26, -x, DVec3::X * 6.);
         self.w.add(27, x, -DVec3::X * 6.);
-    }
-    fn spawn(&mut self, n: usize) {
-        for i in 0..n {
-            let a = i as f64 * 2.4;
-            let r = (i as f64).sqrt() * 0.26;
-            self.w.add(
-                self.kind,
-                DVec3::new(-0.65 * self.w.cfg.half, r * a.sin(), r * a.cos()),
-                DVec3::X * self.speed,
-            );
-        }
-    }
-    fn source(&mut self, ui: &mut Ui) {
-        heading(ui, "POPULATION");
-        ui.horizontal(|ui| {
-            ui.add(
-                DragValue::new(&mut self.count)
-                    .range(0..=2_000_000)
-                    .speed(10),
-            );
-            if ui.button("Resize").clicked() {
-                self.w.resize(self.count);
-                self.measure();
-            }
-        });
-        ui.small("Adds alternating protons and antiprotons in the current box. Resizing changes density.");
-        if ui.button("New plasma at fixed density").clicked() {
-            self.args.particles = Some(self.count.max(1));
-            self.args.data = None;
-            self.args.demo = Some(Demo::Plasma);
-            self.preset = self.args.demo;
-            self.origin = true;
-            self.reset(None);
-        }
-        heading(ui, "PARTICLE SOURCE");
-        egui::ComboBox::from_id_salt("kind")
-            .selected_text(&species(self.kind).name)
-            .show_ui(ui, |ui| {
-                for k in 0..NUM_PARTICLES {
-                    ui.selectable_value(&mut self.kind, k, &species(k).name);
-                }
-            });
-        ui.add(Slider::new(&mut self.speed, 0.0..=29.9).text("Speed"));
-        ui.horizontal(|ui| {
-            if ui.button("Single").clicked() {
-                self.spawn(1)
-            }
-            if ui.button("Burst ×20").clicked() {
-                self.spawn(20)
-            }
-        });
-        ui.checkbox(&mut self.gun, "Continuous beam   G");
-        ui.add(Slider::new(&mut self.rate, 1.0..=60.).text("Per second"));
-        if ui.button("Proton / antiproton pair   C").clicked() {
-            self.pair()
+        if self.paused {
+            self.measure();
         }
     }
     fn monitor(&mut self, ui: &mut Ui) {
@@ -692,61 +757,5 @@ impl App {
             "Elastic {}   Decays {}\nAnnihilation {}   Inelastic {}\nDetected {}   Captured {}",
             e.elastic, e.decays, e.annihilations, e.inelastic, e.hits, e.captures
         ));
-    }
-    fn inspector(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("Next   Tab").clicked() {
-                self.next()
-            }
-            if ui.button("Clear").clicked() {
-                self.selected = None
-            }
-        });
-        if let Some(i) = self.index() {
-            let t = species(self.w.kind[i]);
-            ui.strong(format!("#{}   {}   PDG {}", self.w.id[i], t.name, t.pdg));
-            ui.label(format!(
-                "m {:.4} MeV/c²   q {:+}\nSpin {}   B {}   L {}   S {}",
-                t.mass * PROTON_MASS_MEV,
-                t.charge,
-                t.spin,
-                t.baryon_num,
-                t.lepton_num,
-                t.strangeness
-            ));
-            ui.monospace(format!(
-                "x {:.2}\nv {:.2}\nKE {:.5}",
-                self.w.x[i],
-                self.w.velocity(i),
-                self.w.kinetic(i)
-            ));
-            ui.checkbox(&mut self.w.frozen[i], "Hold position   P");
-        }
-        heading(ui, "SPECIES");
-        let mut counts = [0usize; NUM_PARTICLES];
-        for &k in &self.w.kind {
-            counts[k] += 1;
-        }
-        for (k, n) in counts.into_iter().enumerate().filter(|(_, n)| *n != 0) {
-            let s = species(k);
-            let [r, g, b] = s.color.map(|v| (v * 255.) as u8);
-            ui.horizontal(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(12.), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), 4.5, Color32::from_rgb(r, g, b));
-                if ui
-                    .selectable_label(false, format!("{}   {n}", s.name))
-                    .clicked()
-                {
-                    self.selected = self
-                        .w
-                        .kind
-                        .iter()
-                        .position(|&t| t == k)
-                        .map(|i| self.w.id[i]);
-                }
-            });
-        }
     }
 }

@@ -1,6 +1,23 @@
 # Laboratory roadmap
 
-Initial target for a laboratory pilot: reproduce one published opposite-sign dimuon mass spectrum using a versioned public dataset. The following are proposed acceptance criteria, not achieved capabilities.
+## Implementation and evidence
+
+The pilot covers all ten areas. The evidence below describes the scope of each check. Reproducing a published measurement from raw detector records and independent laboratory qualification remain open.
+
+| Area | Implemented and checked | Remaining validation |
+|---|---|---|
+| 1 · [Reference spectrum](validation.md) | CMS Open Data record 700, pinned input hash, cutflow, JSON and SVG. All ten Z-window bins match the supplied mass reference. | This educational CSV shares events with its reference. A published raw-data analysis needs independent inputs and systematics. |
+| 2 · [Event records](generator.md) | HepMC3 ASCII subset, unit handling, ancestry, weights and strict scaled sandbox conversion. | Extend coverage to other producer conventions and unsupported attributes. |
+| 3 · [Generation](generator.md) | PYTHIA 8 dimuon fixture, 1,000 events; rate, multiplicity and muon pT regression before and after round-trip. | Independent process and tune validation. |
+| 4 · [Optics](optics.md) | First-order magnets, longitudinal field slices, Gaussian envelopes, luminosity. Six stations checked against Xsuite. | Higher-order and coupled maps, measured machine fields. |
+| 5 · [Detector](detector.md) | Geant4 step CSV interface, layer geometry, thresholds, efficiency and smearing, synthetic silicon response tests. | Measured calibration and external material-transport validation. |
+| 6 · [Reconstruction](reconstruction.md) | Helix fits, beam-constrained vertices, pair mass, truth efficiency and bias by pT. Synthetic detector chain recovers 1.35726384 GeV. | Pattern recognition without supplied track IDs, displaced vertices and calibrated data. |
+| 7 · [Uncertainty](uncertainty.md) | Fixed-time refinements, repeated seeds, paired sweeps, covariance and tolerance checks for scenarios. | Propagate correlated experimental errors through physical-unit workflows. |
+| 8 · [Recovery](experiments.md) | Editable scenarios, exact solver checkpoints, input and binary hashes, replay tests. A 119 + 182 step stochastic split matches all 301 uninterrupted steps byte-for-byte. | Reproducibility across architectures or different builds is outside this guarantee. |
+| 9 · [Visualization](../README.md#workspace) | Scalar legends, slices, scale bars, ID-linked selection, solver timeline, PNG sequences, linked hit/fit/truth report. | Exhaustive point and bin comparisons across all exports and devices. |
+| 10 · [Performance and packaging](releases.md) | Dense, sparse and reactive 100k CPU benchmarks and [GPU plasma](compute.md) validation. Headless packaging workflow for Linux, macOS and Windows. | Sustained graphics frame profiling, native matrix runs and independent installation on laboratory hardware. |
+
+## Original acceptance criteria
 
 1. **Reference measurement.** Specify dataset identifiers, selections, bins, reference uncertainties and agreement criteria before comparing. Reproduce a published plot from raw inputs in CI.
 2. **Physical units and event records.** Preserve GeV, mm, ns, frame, weights, signed PDG codes and ancestry in a HepMC3 or ROOT adapter. Round-trip a reference event and reject unsupported IDs in strict mode.

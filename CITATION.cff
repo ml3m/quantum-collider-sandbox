@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Please cite this software and record the commit used for your experiments."
+title: Quantum Collider Sandbox
+type: software
+authors:
+  - name: ml3m
+version: 0.1.0
+license: MIT
+repository-code: https://github.com/ml3m/quantum-collider-sandbox

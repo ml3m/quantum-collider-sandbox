@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "pdg": 2212,
+  "momentum_gev_c": 100.0,
+  "elements": [
+    {"kind": "drift", "name": "D1", "length_m": 1.0},
+    {"kind": "quadrupole", "name": "QF", "length_m": 0.5, "k1_per_m2": 1.0},
+    {"kind": "bend", "name": "B1", "length_m": 2.0, "angle_rad": 0.1},
+    {"kind": "quadrupole", "name": "QD", "length_m": 0.5, "k1_per_m2": -1.0},
+    {"kind": "drift", "name": "IP", "length_m": 1.0}
+  ],
+  "bunches": [
+    {
+      "id": "protons",
+      "population": 100000000000,
+      "sigma_z_m": 0.05,
+      "sigma_delta": 0.001,
+      "x": {"normalized_emittance_m_rad": 1.0657889247894517e-6, "beta_m": 4.0},
+      "y": {"normalized_emittance_m_rad": 1.0657889247894517e-6, "beta_m": 4.0}
+    }
+  ],
+  "collisions": [
+    {"a": "protons", "b": "protons", "pairs": 100, "revolution_hz": 10000.0}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": "Synthetic fixed-yield example for exercising diagonal errors",
+  "min_pt_gev": 10,
+  "max_abs_eta": 2.4,
+  "edges_gev": [60, 90, 110],
+  "counts": [27, 44],
+  "comparison": {
+    "mode": "independent",
+    "sigma": [4, 3],
+    "max_chi2_per_dof": 1
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "provenance": "Synthetic 2 T solenoid, six silicon planes normal to y, ideal readout. See docs/detector.md.",
+  "layers": [
+    {
+      "id": 1, "material": "G4_Si", "center_mm": [0, -4.9958347220, 7], "size_mm": [1200, 0.300, 700],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    },
+    {
+      "id": 2, "material": "G4_Si", "center_mm": [0, -19.9334221588, 7], "size_mm": [1200, 0.300, 700],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    },
+    {
+      "id": 3, "material": "G4_Si", "center_mm": [0, -44.6635108744, 7], "size_mm": [1200, 0.300, 700],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    },
+    {
+      "id": 4, "material": "G4_Si", "center_mm": [0, -78.9390059971, 7], "size_mm": [1200, 0.300, 700],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    },
+    {
+      "id": 5, "material": "G4_Si", "center_mm": [0, -122.4174381096, 7], "size_mm": [1200, 0.300, 700],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    },
+    {
+      "id": 6, "material": "G4_Si", "center_mm": [0, -174.6643850903, 7], "size_mm": [1200, 0.300, 700],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    }
+  ]
+}

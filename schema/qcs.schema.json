@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Quantum Collider Sandbox scenario",
+  "type": "object",
+  "required": ["version", "seed", "steps"],
+  "properties": {
+    "version": { "type": "integer" },
+    "seed": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "steps": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615 },
+    "config": { "$ref": "#/$defs/config" }
+  },
+  "oneOf": [
+    {
+      "required": ["demo"],
+      "properties": {
+        "version": { "const": 1 },
+        "demo": { "$ref": "#/$defs/preset" },
+        "particles": { "$ref": "#/$defs/count" }
+      }
+    },
+    {
+      "required": ["preset"],
+      "properties": {
+        "version": { "const": 2 },
+        "preset": { "$ref": "#/$defs/preset" },
+        "particles": { "$ref": "#/$defs/count" }
+      }
+    },
+    {
+      "required": ["particles"],
+      "properties": {
+        "version": { "const": 2 },
+        "particles": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/particle" },
+          "minItems": 1,
+          "maxItems": 2000000
+        }
+      }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "count": { "type": "integer", "minimum": 1, "maximum": 2000000 },
+    "preset": {
+      "enum": ["default", "rutherford", "cyclotron", "gas", "black-hole", "two-beam", "lhc", "annihilation", "playground", "cluster", "minimal", "plasma"]
+    },
+    "triple": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dt": { "type": "number", "exclusiveMinimum": 0 },
+        "half": { "type": "number", "exclusiveMinimum": 0 },
+        "periodic": { "type": "boolean" },
+        "detector": { "type": "boolean" },
+        "cutoff": { "type": "number", "exclusiveMinimum": 0 },
+        "soft": { "type": "number", "exclusiveMinimum": 0 },
+        "coulomb": { "type": "number", "minimum": 0 },
+        "gravity": { "type": "number", "minimum": 0 },
+        "strong": { "type": "number", "minimum": 0 },
+        "range": { "type": "number", "exclusiveMinimum": 0 },
+        "electric": { "$ref": "#/$defs/triple" },
+        "magnetic": { "$ref": "#/$defs/triple" },
+        "gm": { "type": "number", "minimum": 0 },
+        "center": { "$ref": "#/$defs/triple" },
+        "drag": { "type": "number", "minimum": 0 },
+        "reactions": { "type": "boolean" },
+        "decays": { "type": "boolean" },
+        "elastic": { "type": "boolean" },
+        "relativistic": { "type": "boolean" }
+      },
+      "not": {
+        "required": ["periodic", "detector"],
+        "properties": {
+          "periodic": { "const": true },
+          "detector": { "const": true }
+        }
+      },
+      "if": {
+        "required": ["relativistic"],
+        "properties": { "relativistic": { "const": false } }
+      },
+      "then": {
+        "properties": {
+          "reactions": { "const": false },
+          "decays": { "const": false }
+        }
+      }
+    },
+    "particle": {
+      "type": "object",
+      "required": ["kind", "position", "momentum", "frozen"],
+      "properties": {
+        "kind": { "type": "integer", "minimum": 0, "maximum": 39 },
+        "position": { "$ref": "#/$defs/triple" },
+        "momentum": { "$ref": "#/$defs/triple" },
+        "frozen": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

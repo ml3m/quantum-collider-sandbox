@@ -42,6 +42,114 @@ impl Drop for RunDir {
 }
 
 #[test]
+fn stochastic_resume_preserves_every_checkpoint_byte() {
+    let dir = RunDir::new();
+    let start = [
+        "--demo",
+        "annihilation",
+        "--steps",
+        "119",
+        "--checkpoint",
+        "restart.qck",
+    ];
+    dir.summary(&start);
+    let resumed = dir.summary(&[
+        "--resume",
+        "restart.qck",
+        "--steps",
+        "182",
+        "--checkpoint",
+        "restart.qck",
+    ]);
+    let whole = dir.summary(&[
+        "--demo",
+        "annihilation",
+        "--steps",
+        "301",
+        "--checkpoint",
+        "full.qck",
+    ]);
+    assert_eq!(whole["events"]["annihilations"], 5);
+    assert_eq!(resumed, whole);
+    assert_eq!(
+        fs::read(dir.0.join("restart.qck")).unwrap(),
+        fs::read(dir.0.join("full.qck")).unwrap()
+    );
+}
+
+#[test]
+fn scenario_snapshot_preserves_seed_and_accepts_refinement() {
+    let dir = RunDir::new();
+    fs::write(
+        dir.0.join("input.qcs"),
+        include_str!("../examples/two-particle.qcs"),
+    )
+    .unwrap();
+    let run = dir.summary(&[
+        "--scenario",
+        "input.qcs",
+        "--steps",
+        "3",
+        "--save-scenario",
+        "state.qcs",
+    ]);
+    assert_eq!(run["step"], 3);
+    let snapshot: Value =
+        serde_json::from_slice(&fs::read(dir.0.join("state.qcs")).unwrap()).unwrap();
+    assert_eq!(snapshot["seed"], 7);
+    assert_eq!(snapshot["steps"], 3);
+    assert_eq!(dir.summary(&["--scenario", "state.qcs"])["step"], 3);
+    let study = dir.run(&["uncertainty", "--experiment", "state.qcs", "--seeds", "1,2"]);
+    assert!(study.status.success(), "{study:?}");
+    let report: Value = serde_json::from_slice(&study.stdout).unwrap();
+    assert_eq!(report["levels"][2]["steps"], 12);
+}
+
+#[test]
+fn detector_hits_reconstruct_the_expected_dimuon() {
+    let dir = RunDir::new();
+    for (name, data) in [
+        (
+            "config.json",
+            include_str!("../examples/detector/curved.json"),
+        ),
+        ("steps.csv", include_str!("../examples/detector/curved.csv")),
+        ("truth.csv", include_str!("../examples/detector/truth.csv")),
+    ] {
+        fs::write(dir.0.join(name), data).unwrap();
+    }
+    dir.summary(&[
+        "detector",
+        "--config",
+        "config.json",
+        "--steps",
+        "steps.csv",
+        "--output",
+        "hits.csv",
+    ]);
+    let fit = dir.run(&[
+        "reconstruction",
+        "--hits",
+        "hits.csv",
+        "--bz",
+        "2",
+        "--truth",
+        "truth.csv",
+        "--display",
+        "event.html",
+    ]);
+    assert!(fit.status.success(), "{fit:?}");
+    let report: Value = serde_json::from_slice(&fit.stdout).unwrap();
+    assert_eq!(report["truth"]["efficiency"]["successes"], 2);
+    assert!(
+        (report["pairs"][0]["invariant_mass_gev"].as_f64().unwrap() - 1.3572638383).abs() < 1e-9
+    );
+    let html = fs::read_to_string(dir.0.join("event.html")).unwrap();
+    assert!(!html.contains("__TRACKS__"));
+    assert!(html.contains("\"truth\":0.599584916"));
+}
+
+#[test]
 fn csv_run_exports_advanced_particles_and_history() {
     let dir = RunDir::new();
     fs::write(dir.0.join("in.csv"), "px,py,pz,pdgId\n2,0,0,2212\n").unwrap();

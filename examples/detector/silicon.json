@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "provenance": "Synthetic two-plane silicon check, PDG 2024 minimum ionization scale. Layer 0 ideal, layer 1 illustrative electronics.",
+  "layers": [
+    {
+      "id": 0, "material": "G4_Si", "center_mm": [0, 0, 10], "size_mm": [100, 100, 0.300],
+      "response": {
+        "efficiency": 1, "gain": 1, "noise_gev": 0, "fractional_resolution": 0,
+        "threshold_gev": 0.0001, "sigma_mm": [0, 0, 0], "sigma_ns": 0
+      }
+    },
+    {
+      "id": 1, "material": "G4_Si", "center_mm": [0, 0, 20], "size_mm": [100, 100, 0.300],
+      "response": {
+        "efficiency": 0.97, "gain": 1.02, "noise_gev": 0.000002, "fractional_resolution": 0.03,
+        "threshold_gev": 0.00003, "sigma_mm": [0.015, 0.015, 0], "sigma_ns": 0.1
+      }
+    }
+  ]
+}

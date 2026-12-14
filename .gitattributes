@@ -1,0 +1,2 @@
+# Preserve the byte-for-byte PYTHIA/pyhepmc export, including its final blank line.
+examples/generator/events.hepmc -text whitespace=-blank-at-eof

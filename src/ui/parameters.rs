@@ -1,4 +1,4 @@
-use crate::view::View;
+use crate::view::{Quantity, View};
 use collider::sim::{Config, World};
 use eframe::egui::{self, DragValue, RichText, Slider, Ui};
 use glam::DVec3;
@@ -92,8 +92,11 @@ pub(super) fn physics(ui: &mut Ui, c: &mut Config, steps: &mut u32, n: usize) {
 
     section(ui, "Dynamics", |ui| {
         ui.columns(2, |cols| {
-            cols[0].checkbox(&mut c.relativistic, "Relativistic motion")
-                .on_hover_text("Use relativistic momentum and energy. Light travels at 30 reduced length units per time unit.");
+            if cols[0].checkbox(&mut c.relativistic, "Relativistic motion")
+                .on_hover_text("Use relativistic momentum and energy. Light travels at 30 reduced length units per time unit.").changed() && !c.relativistic {
+                c.reactions = false;
+                c.decays = false;
+            }
             cols[1].checkbox(&mut c.elastic, "Elastic contacts")
                 .on_hover_text("Scatter approaching massive particles on contact if they do not react.");
             cols[0].add_enabled(c.relativistic, egui::Checkbox::new(&mut c.reactions, "Contact reactions"))
@@ -264,7 +267,7 @@ pub(super) fn rendering(ui: &mut Ui, v: &mut View, w: &World) {
                 .logarithmic(true)
                 .fixed_decimals(2)
                 .suffix("×"),
-            "Orthographic magnification. Scroll over the viewport to zoom.",
+            "Magnification at the origin. Scroll over the viewport to zoom.",
         );
         let mut yaw = v.yaw.to_degrees() % 360.;
         if yaw.abs() > 180. {
@@ -297,63 +300,149 @@ pub(super) fn rendering(ui: &mut Ui, v: &mut View, w: &World) {
         }
     });
 
-    section(ui, "Visibility", |ui| {
+    section(ui, "Visibility & overlays", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut v.photons, "Photons  Y")
                 .on_hover_text("Show photons and include them in voxel counts.");
             ui.checkbox(&mut v.flashes, "Flashes  F")
                 .on_hover_text("Show brief flashes at collision reactions.");
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut v.axes, "XYZ axes");
+            ui.checkbox(&mut v.fields,"E / B fields").on_hover_text("Show directions and magnitudes of nonzero uniform fields in reduced units. A dot points toward you and a cross points away.");
+            ui.checkbox(&mut v.scale_bar,"Scale bar").on_hover_text("L is one reduced length unit. In perspective the scale applies at the origin.");
+        });
     });
-    section(ui, "Particles", |ui| {
-        slider(
-            ui,
-            "Radius scale",
-            Slider::new(&mut v.size, 0.2..=5.)
-                .fixed_decimals(2)
-                .suffix("×"),
-            "Display radius multiplier in particle mode. Collision distances stay the same.",
-        );
-        ui.checkbox(&mut v.trails, "Motion trails  T")
-            .on_hover_text("Draw recent particle paths in particle mode.");
-    });
-    section(ui, "Voxel density", |ui| {
+    section(
+        ui,
+        if v.voxels {
+            "Cell colors"
+        } else {
+            "Particle colors"
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if v.voxels {
+                    for (q, name, tip) in [
+                        (
+                            Quantity::Count,
+                            "Count",
+                            "Particle count per cell. The upper limit is at least eight.",
+                        ),
+                        (
+                            Quantity::Density,
+                            "Density",
+                            "Particle count divided by cell volume, in reduced units.",
+                        ),
+                        (
+                            Quantity::Charge,
+                            "Charge",
+                            "Net electric charge per cell in units of e.",
+                        ),
+                        (
+                            Quantity::Mass,
+                            "Mass",
+                            "Rest mass per cell in proton masses.",
+                        ),
+                        (
+                            Quantity::Kinetic,
+                            "Kinetic",
+                            "Sum of kinetic energies per cell in reduced units.",
+                        ),
+                    ] {
+                        ui.selectable_value(&mut v.voxel_color, q, name)
+                            .on_hover_text(tip);
+                    }
+                } else {
+                    for (q, name, tip) in [
+                        (Quantity::Species, "Species", "Use the catalog colors."),
+                        (
+                            Quantity::Speed,
+                            "Speed",
+                            "Speed from stored momentum in reduced length per time unit.",
+                        ),
+                        (
+                            Quantity::Kinetic,
+                            "Kinetic",
+                            "Kinetic energy from stored momentum in reduced units.",
+                        ),
+                        (
+                            Quantity::Charge,
+                            "Charge",
+                            "Signed electric charge in units of e.",
+                        ),
+                    ] {
+                        ui.selectable_value(&mut v.particle_color, q, name)
+                            .on_hover_text(tip);
+                    }
+                }
+            });
+            if v.voxels || v.particle_color != Quantity::Species {
+                ui.checkbox(&mut v.legend,"Color legend").on_hover_text("The scale uses the full population before cutting. Log scales use ln(1 + value). Held particles retain their stored momenta.");
+            }
+            if v.voxels {
+                ui.add_enabled_ui(!v.single,|ui| {
+                slider(ui,"Opacity",Slider::new(&mut v.opacity,0.02..=1.).fixed_decimals(2),"Lower opacity to see interior cells. Blended colors are approximate. Use an opaque single layer for measurements.");
+            });
+                return;
+            }
+            slider(
+                ui,
+                "Radius scale",
+                Slider::new(&mut v.size, 0.2..=5.)
+                    .fixed_decimals(2)
+                    .suffix("×"),
+                "Display radius multiplier in particle mode. Collision distances stay the same.",
+            );
+            ui.checkbox(&mut v.trails, "Motion trails  T")
+                .on_hover_text("Draw recent paths using each particle's current color.");
+        },
+    );
+    section(ui, "Cut plane", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Axis");
+            for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                ui.selectable_value(&mut v.axis, axis, name);
+            }
+            ui.checkbox(&mut v.single, "Single layer").on_hover_text(
+                "Show only the layer ending at the cut. Voxel colors are opaque in this mode.",
+            );
+        });
         slider(
             ui,
             "Bins / axis",
             Slider::new(&mut v.resolution, 4..=160),
             "Number of equal bins along each box axis. Finer grids show more detail.",
         );
-        slider(
-            ui,
-            "Z fraction",
-            Slider::new(&mut v.slice, 0.001..=1.).fixed_decimals(3),
-            "Fraction of the box depth to keep, starting at the −Z face. Partial layers are shown in full.",
-        );
+        let grid = v.grid(w);
+        let mut layer = grid.end;
+        if slider(ui,"Layer", Slider::new(&mut layer,1..=grid.n),"Count from the negative face. Particle centers are filtered by the same planes as voxel layers.").changed() {
+            v.slice = (layer as f32 / grid.n as f32).next_down();
+        }
         ui.horizontal_wrapped(|ui| {
             for (name, fraction) in [
-                // Stay just inside the first layer so ceil(slice * n) cannot round up to two.
-                ("First layer", (1. / v.resolution as f32).next_down()),
-                ("Half depth", 0.5),
+                ("First layer", (1. / grid.n as f32).next_down()),
+                ("Middle", 0.5),
                 ("Full volume", 1.),
             ] {
                 if ui.button(name).clicked() {
                     v.slice = fraction;
+                    if fraction == 1. {
+                        v.single = false;
+                    }
                 }
             }
         });
-        let layers = (v.slice * v.resolution as f32).ceil() as u32;
-        let half = w.cfg.half;
-        let width = 2. * half / f64::from(v.resolution);
-        let end = f64::from(layers) * width - half;
+        let grid = v.grid(w);
         ui.small(format!(
-            "{layers}/{} layers    Z {:.2} to {:.2}    Bin width {:.3}",
-            v.resolution, -half, end, width
+            "{} / {} layers    {} {:.2} to {:.2}    Bin width {:.3}",
+            grid.end - grid.start,
+            grid.n,
+            ["X", "Y", "Z"][grid.axis],
+            grid.face(grid.start),
+            grid.face(grid.end),
+            grid.step
         ))
         .on_hover_text("Visible depth and voxel edge length in reduced length units.");
-        ui.small("Log count per voxel, from blue (low) to gold (high).")
-            .on_hover_text(
-                "The color scale uses the entire volume, so it stays consistent as you slice.",
-            );
     });
 }

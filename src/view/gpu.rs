@@ -12,7 +12,7 @@ pub(super) struct Camera {
     scale: [f32; 3],
     pub world_per_point: f32,
     pub cinematic: f32,
-    distance: f32,
+    pub distance: f32,
     viewport: [f32; 2],
 }
 
@@ -61,6 +61,7 @@ impl Instance {
 }
 
 pub(super) struct Renderer {
+    format: wgpu::TextureFormat,
     device: wgpu::Device,
     queue: wgpu::Queue,
     camera: wgpu::Buffer,
@@ -73,6 +74,8 @@ pub(super) struct Frame {
     background: wgpu::RenderPipeline,
     cinematic: bool,
     pipelines: [wgpu::RenderPipeline; 4],
+    volume: wgpu::RenderPipeline,
+    transparent: bool,
     bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
     ends: [u32; 4],
@@ -112,8 +115,7 @@ fn shader_and_uniform_layout_are_valid() {
 }
 
 impl Renderer {
-    pub fn new(rs: &egui_wgpu::RenderState) -> Self {
-        let device = &rs.device;
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("collider camera"),
             size: size_of::<Camera>() as u64,
@@ -178,12 +180,12 @@ impl Renderer {
                     module: &module,
                     entry_point: Some(fragment),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: rs.target_format,
+                        format,
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("srgb_target", f64::from(rs.target_format.is_srgb()))],
+                        constants: &[("srgb_target", f64::from(format.is_srgb()))],
                         ..Default::default()
                     },
                 }),
@@ -194,6 +196,8 @@ impl Renderer {
         let frame = Frame {
             background: pipeline("fullscreen", "sky", false, &[]),
             cinematic: false,
+            transparent: false,
+            volume: pipeline("cube", "surface", false, &instances),
             pipelines: [
                 pipeline("sprite", "sphere", true, &instances),
                 pipeline("cube", "surface", true, &instances),
@@ -206,7 +210,8 @@ impl Renderer {
         };
         Self {
             device: device.clone(),
-            queue: rs.queue.clone(),
+            format,
+            queue: queue.clone(),
             camera,
             frame,
         }
@@ -219,6 +224,7 @@ impl Renderer {
         spheres: u32,
         solids: u32,
         lines: u32,
+        transparent: bool,
     ) -> Frame {
         let data = bytemuck::cast_slice(items);
         let frame = &mut self.frame;
@@ -229,6 +235,7 @@ impl Renderer {
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         self.queue.write_buffer(&frame.instances, 0, data);
         frame.cinematic = camera.cinematic > 0.5;
+        frame.transparent = transparent;
         frame.ends = [spheres, solids, lines, items.len() as u32];
         frame.clone()
     }
@@ -241,6 +248,12 @@ impl egui_wgpu::CallbackTrait for Frame {
         pass: &mut wgpu::RenderPass<'static>,
         _: &egui_wgpu::CallbackResources,
     ) {
+        self.draw(pass);
+    }
+}
+
+impl Frame {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.bind_group, &[]);
         if self.cinematic {
             pass.set_pipeline(&self.background);
@@ -248,12 +261,118 @@ impl egui_wgpu::CallbackTrait for Frame {
         }
         pass.set_vertex_buffer(0, self.instances.slice(..));
         let mut start = 0;
-        for ((pipeline, end), vertices) in self.pipelines.iter().zip(self.ends).zip([6, 18, 6, 6]) {
+        let [sphere, cube, line, effect] = &self.pipelines;
+        let cells = if self.transparent { &self.volume } else { cube };
+        for ((pipeline, vertices), end) in [(sphere, 6), (cells, 18), (line, 6), (effect, 6)]
+            .into_iter()
+            .zip(self.ends)
+        {
             if start < end {
                 pass.set_pipeline(pipeline);
                 pass.draw(0..vertices, start..end);
             }
             start = end;
         }
+    }
+}
+
+impl Renderer {
+    /// Offscreen rendering shares the live camera uniforms, instance packing
+    /// and shader passes. Both supported widths have aligned RGBA rows.
+    pub fn read_frame(&self, frame: &Frame, width: u32, height: u32) -> anyhow::Result<Vec<u8>> {
+        use wgpu::{TextureFormat as F, TextureUsages as U};
+        anyhow::ensure!(
+            matches!(
+                self.format,
+                F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Bgra8Unorm | F::Bgra8UnormSrgb
+            ),
+            "Unsupported capture format {:?}",
+            self.format
+        );
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let target = |format| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("sequence"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                view_formats: &[],
+                usage: U::RENDER_ATTACHMENT
+                    | if format == self.format {
+                        U::COPY_SRC
+                    } else {
+                        U::empty()
+                    },
+            })
+        };
+        let color = target(self.format);
+        let depth = target(F::Depth32Float);
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sequence readback"),
+            size: u64::from(width) * u64::from(height) * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color.create_view(&Default::default()),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.027,
+                            g: 0.047,
+                            b: 0.09,
+                            a: 1.,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.create_view(&Default::default()),
+                    stencil_ops: None,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                ..Default::default()
+            });
+            frame.draw(&mut pass);
+        }
+        encoder.copy_texture_to_buffer(
+            color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        self.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let mut bytes = staging.slice(..).get_mapped_range().to_vec();
+        if matches!(self.format, F::Bgra8Unorm | F::Bgra8UnormSrgb) {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        Ok(bytes)
     }
 }

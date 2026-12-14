@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "source": "Thomas McCauley (2014), CERN Open Data 700, doi:10.7483/OPENDATA.CMS.CB8H.MFFA (CC0). MuRun2010B.csv, supplied M, opposite charges, unit counts.",
+  "min_pt_gev": 0,
+  "max_abs_eta": null,
+  "edges_gev": [60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110],
+  "counts": [60, 62, 57, 50, 55, 114, 185, 38, 23, 25],
+  "comparison": {
+    "mode": "same_events",
+    "expected": {
+      "rows": 100000,
+      "opposite_sign": 63946,
+      "selected": 63946,
+      "underflow": 63277,
+      "in_range": 669,
+      "overflow": 0
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "attempts": 1000,
+  "failures": 0,
+  "settings": [
+    "Print:quiet = on",
+    "Beams:idA = 11",
+    "Beams:idB = -11",
+    "Beams:eCM = 91.1876",
+    "PDF:lepton = off",
+    "WeakSingleBoson:ffbar2gmZ = on",
+    "23:onMode = off",
+    "23:onIfMatch = 13 -13",
+    "Random:setSeed = on",
+    "Random:seed = 314159"
+  ],
+  "versions": {
+    "pythia8mc": "8.318.3",
+    "pyhepmc": "2.16.1",
+    "numpy": "2.5.5"
+  },
+  "sha256": "d5cadbe2047f73713f32ef5810d81fe691e5e5d3c98fbdd64625bd25109525dc"
+}

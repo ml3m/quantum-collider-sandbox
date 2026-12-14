@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "preset": "gas",
+  "seed": 42,
+  "steps": 100,
+  "config": {
+    "dt": 0.001,
+    "gravity": 0.02
+  }
+}

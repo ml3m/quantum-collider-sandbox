@@ -19,10 +19,11 @@ impl Block {
 #[derive(Default)]
 pub struct List {
     pub blocks: Vec<Block>,
-    reference: Vec<DVec3>,
+    pub(crate) reference: Vec<DVec3>,
     grid: Cells,
-    key: Option<(f64, f64, bool)>,
+    pub(crate) key: Option<(f64, f64, bool)>,
     pub rebuilds: usize,
+    pub(crate) rebuild_time: std::time::Duration,
 }
 
 #[inline]
@@ -141,6 +142,7 @@ impl List {
         {
             return Ok(());
         }
+        let start = std::time::Instant::now();
         self.grid.build(x, half, r + skin)?;
         self.blocks
             .resize_with(x.len().div_ceil(BLOCK), Block::default);
@@ -157,6 +159,7 @@ impl List {
         self.reference.extend_from_slice(x);
         self.key = key;
         self.rebuilds += 1;
+        self.rebuild_time += start.elapsed();
         Ok(())
     }
 }

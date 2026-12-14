@@ -1,0 +1,65 @@
+name: Package headless binaries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the headless CLI
+        run: cargo build --release --locked --no-default-features --bin collider
+      - name: Archive and verify the extracted executable
+        id: package
+        shell: bash
+        run: |
+          package_id=$(cargo pkgid --locked --package collider)
+          version=${package_id##*[@#]}
+          host=$(rustc --print host-tuple)
+          name="collider-$version-headless-$host-${GITHUB_SHA:0:12}"
+          binary=collider
+          if [[ $RUNNER_OS == Windows ]]; then binary=collider.exe; fi
+
+          mkdir "$name" dist
+          cp "target/release/$binary" LICENSE CITATION.cff examples/plasma.json "$name/"
+          cp examples/gas.qcs examples/two-particle.qcs schema/qcs.schema.json docs/experiments.md "$name/"
+          cp docs/releases.md "$name/README.md"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "version=$version"
+            echo 'cargo build --release --locked --no-default-features --bin collider'
+            cargo -V
+            rustc -Vv
+          } > "$name/BUILD.txt"
+          tar -czf "dist/$name.tar.gz" "$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+          cd dist
+          if [[ $RUNNER_OS == macOS ]]; then
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          else
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+          check=$(mktemp -d)
+          tar -xzf "$name.tar.gz" -C "$check"
+          cd "$check/$name"
+          "./$binary" --verify --steps 10 --seed 42
+          "./$binary" --experiment plasma.json
+          "./$binary" --scenario gas.qcs --checkpoint restart.qck
+          "./$binary" --resume restart.qck --steps 10
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

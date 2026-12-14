@@ -1,25 +1,19 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
+about: Suggest a change to the simulation, desktop app, CLI, or data formats
 title: ''
 labels: enhancement
 assignees: ''
 
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+**What are you trying to do?**
+Describe the task and where you get stuck today. Include any workaround you use.
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen.
+**What would you like to change?**
+Describe the behavior you want and how you would use it in the desktop app,
+from the command line, or through the Rust library.
 
-**Describe alternatives you've considered**
-A clear and concise description of any alternative solutions or features you've considered.
-
-**Context (optional)**
-- Particle type(s) involved: [e.g. protons, photons, custom]
-- Preset or scenario: [e.g. LHC collision, black hole, custom]
-- Physics / visualization: [e.g. new decay channel, new force, UI change]
-
-**Additional context**
-Add any other context or screenshots about the feature request here.
+**Example**
+Share a preset, sample command, input file, or sketch that illustrates the
+change. What result would tell you the feature works?

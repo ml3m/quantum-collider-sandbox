@@ -2,7 +2,9 @@
 
 Explore reduced-unit particle dynamics in Rust. Run seeded experiments with a CPU solver, inspect trajectories with wgpu, and export particle states and voxel measurements. The equations support numerical experiments in classical and relativistic mechanics. Collider presets illustrate selected processes. They have no calibrated event rates or detector response.
 
-![Virial cluster with sampled trajectories, cropped from a desktop capture](assets/cluster.jpg)
+![Virial cluster with shaded particles and multicolored orbital trails against a dark background](assets/cluster.jpg)
+
+*Virial cluster after 2,600 solver steps. Species colors and sampled trajectories reveal the motion. Particle sizes are exaggerated for visibility.*
 
 ## Build and run
 
@@ -43,9 +45,15 @@ An editable [`.qcs` scenario](docs/experiments.md) specifies initial conditions,
 
 Physical-unit workflows run separately: [CMS dimuon spectra](docs/validation.md), [HepMC3 and PYTHIA](docs/generator.md), [optics and field slices](docs/optics.md), [detector digitization](docs/detector.md) and [reconstruction](docs/reconstruction.md). The [uncertainty study](docs/uncertainty.md) and [GPU plasma benchmark](docs/compute.md) use the sandbox's reduced units. See [distribution](docs/releases.md) for builds and CI artifacts.
 
+![Detector track comparison with curved measured hits on the left and linked reconstructed and truth transverse momenta on the right](assets/reconstruction.png)
+
+*Synthetic detector example in the offline event display. Selecting a track links its measured hits, fitted arc and transverse momentum comparison.*
+
 ## Workspace
 
-![Dockable physics and measurement tabs](assets/workspace.jpg)
+![Desktop workspace showing physics controls, energy history, analysis and timeline tabs alongside a virial cluster](assets/workspace.jpg)
+
+*The live workspace pairs the 3D view with physics settings and an energy history. Analysis, particle editing and timeline controls share the lower dock.*
 
 Drag tabs to regroup them. **Layout** restores the dock. **Physics** edits the model. **Source** controls seeded pulses, beam geometry, population and fixed-density plasma. **Rendering** controls camera, filtering and slices. **Measurements** plots energy against simulation time. Click a particle or a phase-space point in **Analysis**, then use **Edit** to inspect or change the particle by stable ID. Holding leaves stored momentum intact. Parameter edits, injection and holding can change conservation diagnostics.
 
@@ -67,7 +75,9 @@ target/release/collider --demo cluster --steps 600 --sequence cluster-frames --f
 
 Small scenes use perspective by default. Cinematic mode exaggerates radii and uses procedural background stars, directional lighting and fading paths. `--ortho` restores an orthographic box view. Display sizes are illustrative in both views. Trails sample display frames, capped at 180 segments for 4,096 tracks, and start disabled for larger systems. The step count per frame controls playback speed. Motion in a screen recording is not a calibrated clock.
 
-![100,000 particles as a 32 cubed occupancy grid](assets/plasma.png)
+![100,000-particle plasma rendered as a blue-green voxel cube with a logarithmic occupancy legend and measurement controls](assets/plasma.png)
+
+*100,000 particles after 100 solver steps, binned into a 32 × 32 × 32 grid. The color legend reports particle counts on a logarithmic scale.*
 
 Color particles by species, speed, kinetic energy or charge. Voxels show count, density, charge, mass or kinetic energy. The count scale uses the peak before cutting or 8, whichever is larger. Cut along X, Y or Z or isolate one opaque layer. Translucent rendering approximates volume compositing; use an opaque slice for measurements. `--density cells.csv --bins 32` exports **all** occupied bins, independent of display filters, including indices, centers, count, number density, charge, rest mass and momentum sum. Voxelization has no feedback into the equations.
 

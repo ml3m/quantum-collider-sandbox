@@ -19,7 +19,7 @@ eframe = { version = "0.34", default-features = false, features = ["default_font
 egui_dock = { version = "0.19", features = ["serde"], optional = true }
 pollster = {version="0.4", optional=true}
 egui_plot = { version = "0.35", optional = true }
-rfd = { version = "0.17", optional = true }
+rfd = { version = "0.18", optional = true }
 glam = { version = "0.32", features = ["serde"] }
 hdf5-metno = { version = "0.15", optional = true }
 png = { version = "0.18", optional = true }

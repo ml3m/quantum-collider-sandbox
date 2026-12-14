@@ -13,3 +13,4 @@ htmlcov
 data/
 .vscode
 .particle_config.json
+/target

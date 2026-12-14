@@ -88,7 +88,7 @@ fn stamp() -> u128 {
         .as_millis()
 }
 fn sample(w: &mut World, log: &mut Option<File>) -> Result<Stats> {
-    let s = w.stats();
+    let s = w.try_stats()?;
     ensure!(
         s.energy().is_finite() && s.momentum.is_finite(),
         "non-finite state at step {}",
@@ -107,16 +107,16 @@ fn benchmark(n: usize, steps: usize, seed: u64) -> Result<()> {
     ensure!(steps > 0, "positive --steps required");
     let mut w = plasma(n, seed);
     for _ in 0..20 {
-        w.step()
+        w.try_step()?
     }
-    let a = w.stats();
+    let a = w.try_stats()?;
     let mut times = Vec::with_capacity(steps);
     for _ in 0..steps {
         let start = Instant::now();
-        w.step();
+        w.try_step()?;
         times.push(start.elapsed().as_secs_f64() * 1000.);
     }
-    let b = w.stats();
+    let b = w.try_stats()?;
     times.sort_unstable_by(f64::total_cmp);
     let mean = times.iter().sum::<f64>() / steps as f64;
     let drift = (b.energy() - a.energy()).abs() / a.energy().abs();
@@ -139,11 +139,11 @@ fn benchmark(n: usize, steps: usize, seed: u64) -> Result<()> {
 fn verify(steps: usize, seed: u64) -> Result<()> {
     for &demo in Demo::value_variants() {
         let mut w = demo.build(seed, None);
-        let start = w.stats();
+        let start = w.try_stats()?;
         let mut vmax: f64 = 0.;
         let mut max_de: f64 = 0.;
         for _ in 0..steps {
-            w.step();
+            w.try_step()?;
             let s = sample(&mut w, &mut None)?;
             ensure!(
                 w.x.iter()
@@ -167,6 +167,10 @@ fn verify(steps: usize, seed: u64) -> Result<()> {
 fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(args.particles != Some(0), "--particles must be positive");
+    ensure!(
+        args.particles.is_none_or(|n| n <= 2_000_000),
+        "particle limit is 2000000"
+    );
     if args.bench {
         println!(
             "threads={} seed={} warmup=20",
@@ -216,7 +220,7 @@ fn main() -> Result<()> {
             series.push(start.row());
         }
         for i in 1..=steps {
-            w.step();
+            w.try_step()?;
             if i % 10 == 0 || i == steps {
                 let s = sample(&mut w, &mut log)?;
                 if args.export.is_some() {
@@ -226,7 +230,7 @@ fn main() -> Result<()> {
         }
         println!(
             "{}",
-            serde_json::json!({"step":w.steps,"stats":w.stats(),"events":w.events})
+            serde_json::json!({"step":w.steps,"stats":w.try_stats()?,"events":w.events})
         );
         if let Some(path) = &args.export {
             events::save(path, &w, &series)?;

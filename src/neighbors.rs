@@ -45,6 +45,7 @@ pub fn image(d: DVec3, half: f64, periodic: bool) -> DVec3 {
 #[derive(Default)]
 struct Cells {
     heads: Vec<u32>,
+    occupancy: Vec<u32>,
     next: Vec<u32>,
     side: usize,
     half: f64,
@@ -59,19 +60,35 @@ impl Cells {
     fn index(&self, [i, j, k]: [usize; 3]) -> usize {
         i + self.side * (j + self.side * k)
     }
-    fn build(&mut self, x: &[DVec3], half: f64, r: f64) {
+    fn build(&mut self, x: &[DVec3], half: f64, r: f64) -> anyhow::Result<()> {
         // Reducing the grid resolution for sparse boxes only adds candidates.
         self.side = ((2. * half / r).floor() as usize)
             .clamp(1, (2. * x.len() as f64).cbrt().ceil().max(1.) as usize);
         self.half = half;
         self.heads.resize(self.side.pow(3), END);
         self.heads.fill(END);
+        self.occupancy.resize(self.heads.len(), 0);
+        self.occupancy.fill(0);
         self.next.resize(x.len(), END);
         for (i, &p) in x.iter().enumerate() {
             let c = self.index(self.coord(p));
+            self.occupancy[c] += 1;
             self.next[i] = self.heads[c];
             self.heads[c] = i as u32;
         }
+        // For adjacent cells a,b, 2*n_a*n_b <= n_a²+n_b². Bound the
+        // allocation before any worker starts generating candidate IDs.
+        let squares = self
+            .occupancy
+            .iter()
+            .map(|&n| u64::from(n).pow(2))
+            .sum::<u64>();
+        let visits = squares.saturating_mul(self.side.min(3).pow(3) as u64);
+        anyhow::ensure!(
+            visits <= 256_000_000,
+            "Dense neighbor grid exceeds the candidate budget. Reduce cutoff or use a larger box."
+        );
+        Ok(())
     }
     fn adjacent(&self, i: usize, periodic: bool) -> std::ops::Range<usize> {
         let n = self.side;
@@ -113,7 +130,7 @@ impl List {
     pub fn invalidate(&mut self) {
         self.key = None;
     }
-    pub fn ensure(&mut self, x: &[DVec3], half: f64, periodic: bool, r: f64) {
+    pub fn ensure(&mut self, x: &[DVec3], half: f64, periodic: bool, r: f64) -> anyhow::Result<()> {
         let skin = 0.25 * r;
         let key = Some((half, r, periodic));
         if self.key == key
@@ -122,9 +139,9 @@ impl List {
                 .zip(&self.reference)
                 .all(|(&p, &q)| image(p - q, half, periodic).length_squared() < 0.25 * skin * skin)
         {
-            return;
+            return Ok(());
         }
-        self.grid.build(x, half, r + skin);
+        self.grid.build(x, half, r + skin)?;
         self.blocks
             .resize_with(x.len().div_ceil(BLOCK), Block::default);
         let fill = |(b, block): (usize, &mut Block)| {
@@ -140,5 +157,6 @@ impl List {
         self.reference.extend_from_slice(x);
         self.key = key;
         self.rebuilds += 1;
+        Ok(())
     }
 }

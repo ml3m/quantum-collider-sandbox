@@ -244,7 +244,11 @@ impl World {
         }
     }
     pub fn stats(&mut self) -> Stats {
-        self.forces();
+        self.try_stats().expect("unable to measure world")
+    }
+    /// Fallible measurement for user-supplied configurations.
+    pub fn try_stats(&mut self) -> anyhow::Result<Stats> {
+        self.forces()?;
         let mut s = Stats {
             time: self.time,
             count: self.len(),
@@ -260,12 +264,12 @@ impl World {
             s.max_speed = s.max_speed.max(self.velocity(i).length());
         }
         s.pairs /= 2;
-        s
+        Ok(s)
     }
-    fn forces(&mut self) {
+    fn forces(&mut self) -> anyhow::Result<()> {
         let cfg = self.cfg;
         if self.cached == Some(cfg) {
-            return;
+            return Ok(());
         }
         let rc = cfg.radius();
         if cfg.pairs() || cfg.reactions || cfg.elastic {
@@ -279,7 +283,7 @@ impl World {
                 cfg.half,
                 cfg.periodic,
                 contact.max(if cfg.pairs() { rc } else { 0. }),
-            );
+            )?;
         }
         let rc2 = rc * rc;
         let eps2 = cfg.soft * cfg.soft;
@@ -334,9 +338,15 @@ impl World {
             self.fields.chunks_mut(BLOCK).enumerate().for_each(fill)
         }
         self.cached = Some(cfg);
+        Ok(())
     }
 
     pub fn step(&mut self) {
+        self.try_step().expect("unable to integrate world");
+    }
+    /// Reset or reload the world after a failed drift. A rejected force
+    /// rebuild can occur partway through a step.
+    pub fn try_step(&mut self) -> anyhow::Result<()> {
         // Limit travel per contact check. This resolves fast head-on passes,
         // though arbitrarily grazing impacts still require refinement.
         let dt = self.cfg.dt;
@@ -353,13 +363,14 @@ impl World {
             1
         };
         for _ in 0..checks {
-            self.advance(dt / checks as f64);
+            self.advance(dt / checks as f64)?;
         }
         self.steps += 1;
         self.time += dt;
+        Ok(())
     }
-    fn advance(&mut self, dt: f64) {
-        self.forces();
+    fn advance(&mut self, dt: f64) -> anyhow::Result<()> {
+        self.forces()?;
         let c = self.cfg;
         let h = dt * 0.5;
         let magnet = c.magnetic != DVec3::ZERO;
@@ -419,7 +430,7 @@ impl World {
             self.removed.fill(false);
         }
         self.cached = None;
-        self.forces();
+        self.forces()?;
         for i in 0..self.len() {
             if !self.frozen[i] {
                 self.p[i] = (self.p[i] + self.fields[i].f * h) * drag;
@@ -432,6 +443,7 @@ impl World {
         if c.elastic || c.reactions || c.decays {
             self.contacts(dt);
         }
+        Ok(())
     }
     fn compact(&mut self) {
         for i in (0..self.len()).rev() {

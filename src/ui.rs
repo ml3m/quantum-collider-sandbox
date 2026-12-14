@@ -216,7 +216,11 @@ impl eframe::App for App {
             }
             let t = Instant::now();
             for _ in 0..self.steps {
-                self.w.step();
+                if let Err(e) = self.w.try_step() {
+                    self.paused = true;
+                    self.message = e.to_string();
+                    break;
+                }
             }
             self.ms = t.elapsed().as_secs_f64() * 1000. / self.steps as f64;
             if self.frames.is_multiple_of(5) {
@@ -273,8 +277,10 @@ impl eframe::App for App {
                     }
                     if ui.button("Step").clicked() {
                         self.paused = true;
-                        self.w.step();
-                        self.measure();
+                        match self.w.try_step() {
+                            Ok(()) => self.measure(),
+                            Err(e) => self.message = e.to_string(),
+                        }
                     }
                     if ui.button("Reset").clicked() {
                         self.reset(None)
@@ -343,8 +349,8 @@ impl eframe::App for App {
             });
             egui::Panel::left("workspace")
                 .frame(egui::Frame::NONE)
-                .default_size(415.)
-                .size_range(340.0..=820.)
+                .default_size((ui.available_width() * 0.31).clamp(340., 415.))
+                .size_range(340.0..=(ui.available_width() * 0.55).clamp(340., 820.))
                 .show_inside(ui, |ui| {
                     let mut dock = self.dock.take().unwrap();
                     let cfg = self.w.cfg;
@@ -419,9 +425,9 @@ pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
                 for i in 0..steps {
                     if i % stride == 0 {
                         view.record(&w);
-                        history.push(w.stats().row());
+                        history.push(w.try_stats()?.row());
                     }
-                    w.step();
+                    w.try_step()?;
                 }
             }
             let clean = args.clean;

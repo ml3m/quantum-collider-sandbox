@@ -5,6 +5,22 @@ use collider::{
 use glam::DVec3;
 
 #[test]
+fn pathological_density_rejected_before_neighbor_allocation() {
+    let mut w = World::new(
+        Config {
+            coulomb: 1.,
+            ..Config::default()
+        },
+        1,
+    );
+    for _ in 0..20_000 {
+        w.push(PROTON, DVec3::ZERO, DVec3::ZERO);
+    }
+    assert!(w.try_step().is_err());
+    assert_eq!(w.steps, 0);
+}
+
+#[test]
 fn fast_photons_convert_before_crossing() {
     let mut w = World::new(
         Config {

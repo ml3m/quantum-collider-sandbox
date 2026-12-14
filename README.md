@@ -2,6 +2,8 @@
 
 Explore reduced-unit particle dynamics in Rust. Run seeded experiments with a CPU solver, inspect trajectories with wgpu, and export particle states and voxel measurements. The equations support numerical experiments in classical and relativistic mechanics. Collider presets illustrate selected processes. They have no calibrated event rates or detector response.
 
+`main` contains the Rust application. The original Python/Taichi application is preserved on [`legacy-python`](https://github.com/ml3m/quantum-collider-sandbox/tree/legacy-python). See the [migration guide](docs/migration.md) for equivalent commands.
+
 ![Virial cluster with shaded particles and multicolored orbital trails against a dark background](assets/cluster.jpg)
 
 *Virial cluster after 2,600 solver steps. Species colors and sampled trajectories reveal the motion. Particle sizes are exaggerated for visibility.*

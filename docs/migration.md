@@ -1,8 +1,18 @@
 # Moving from Python to Rust
 
-The original Python/Taichi application, scripts and Sphinx guides are available
-at [commit `ff03519`](https://github.com/ml3m/quantum-collider-sandbox/tree/ff03519).
-Run the Cargo commands below from the repository root.
+`main` contains the Rust application and its Cargo-based CI. The original
+Python/Taichi application, scripts and Sphinx guides are preserved on
+[`legacy-python`](https://github.com/ml3m/quantum-collider-sandbox/tree/legacy-python)
+at [commit `ff03519`](https://github.com/ml3m/quantum-collider-sandbox/tree/ff03519),
+the last Python-only revision before the initial Rust merge.
+
+For the legacy application, clone that branch into a separate directory.
+
+```sh
+git clone --branch legacy-python --single-branch https://github.com/ml3m/quantum-collider-sandbox.git quantum-collider-python
+```
+
+For the current application, run the Cargo commands below from the repository root.
 
 | Python workflow | Rust command |
 | --- | --- |
@@ -18,5 +28,6 @@ Run the Cargo commands below from the repository root.
 
 The headless example skips the desktop and HDF5 dependencies. Use
 `cargo run --release -- --help` for demo names and export options.
-The simulation now runs on the CPU. The [integrator and preset changes](../DECISIONS.md)
+The main simulation runs on the CPU. A separate [GPU plasma benchmark](compute.md)
+supports nonreactive periodic workloads. The [integrator and preset changes](../DECISIONS.md)
 mean that trajectories can differ even with the same seed.

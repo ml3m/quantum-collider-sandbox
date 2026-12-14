@@ -5,14 +5,87 @@ use collider::{
     catalog::{NUM_PARTICLES, PROTON_MASS_MEV, species},
     demo::Demo,
     events,
-    sim::{Config, Stats, World},
+    sim::{Stats, World},
 };
 use eframe::egui::{self, Color32, DragValue, Key, RichText, Slider, Ui};
 use glam::DVec3;
 use std::{fs::File, path::Path, time::Instant};
 
-const AQUA: Color32 = Color32::from_rgb(95, 227, 211);
+mod parameters;
+use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+const AQUA: Color32 = Color32::from_rgb(111, 199, 246);
 const GOLD: Color32 = Color32::from_rgb(255, 191, 103);
+
+#[derive(Copy, Clone, Debug, Hash)]
+enum Tab {
+    Physics,
+    Rendering,
+    Source,
+    Measurements,
+    Inspector,
+    Controls,
+}
+fn workspace() -> DockState<Tab> {
+    let mut dock = DockState::new(vec![Tab::Physics, Tab::Rendering, Tab::Source]);
+    let tree = dock.main_surface_mut();
+    let [_, lower] = tree.split_below(
+        NodeIndex::root(),
+        0.55,
+        vec![Tab::Measurements, Tab::Inspector],
+    );
+    let [_, help] = tree.split_below(lower, 0.8, vec![Tab::Controls]);
+    tree[help].set_collapsed(true);
+    dock
+}
+impl TabViewer for App {
+    type Tab = Tab;
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        egui::Id::new(*tab)
+    }
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        format!("{tab:?}").into()
+    }
+    fn is_closeable(&self, _: &Tab) -> bool {
+        false
+    }
+    fn scroll_bars(&self, _: &Tab) -> [bool; 2] {
+        [false, true]
+    }
+    fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
+        ui.take_available_width();
+        match tab {
+            Tab::Physics => {
+                let n = self.w.len();
+                parameters::physics(ui, &mut self.w.cfg, &mut self.steps, n)
+            }
+            Tab::Rendering => parameters::rendering(ui, &mut self.view, &self.w),
+            Tab::Source => self.source(ui),
+            Tab::Measurements => self.monitor(ui),
+            Tab::Inspector => self.inspector(ui),
+            Tab::Controls => {
+                egui::Grid::new("keys").show(ui, |ui| {
+                    for (key, label) in [
+                        ("Space", "Pause / resume"),
+                        ("R", "Reset experiment"),
+                        ("1–9, 0", "Load preset"),
+                        ("H", "Hide or show workspace"),
+                        ("Drag / wheel", "Orbit / zoom"),
+                        ("Tab / P", "Next particle / pin"),
+                        ("T / F / Y", "Trails / flashes / photons"),
+                        ("B", "Central mass"),
+                        ("G / C", "Beam / inject pair"),
+                        ("E", "Export snapshot"),
+                        ("Esc", "Quit"),
+                    ] {
+                        ui.monospace(key);
+                        ui.label(label);
+                        ui.end_row();
+                    }
+                });
+            }
+        }
+    }
+}
 
 fn write_png(path: &Path, image: &egui::ColorImage) -> Result<()> {
     let mut encoder = png::Encoder::new(
@@ -35,7 +108,12 @@ fn write_png(path: &Path, image: &egui::ColorImage) -> Result<()> {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if let Some(path) = &self.args.screenshot {
+        if let Some(path) = self
+            .args
+            .screenshot
+            .as_deref()
+            .or_else(|| self.capture.as_deref().map(Path::new))
+        {
             if let Some(img) = ctx.input(|i| {
                 i.events.iter().find_map(|e| {
                     if let egui::Event::Screenshot { image, .. } = e {
@@ -45,10 +123,14 @@ impl eframe::App for App {
                     }
                 })
             }) {
-                if let Err(e) = write_png(path, &img) {
-                    eprintln!("{e}");
+                self.message = match write_png(path, &img) {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(e) => e.to_string(),
+                };
+                self.capture = None;
+                if self.args.screenshot.is_some() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if self.frames == 3 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
@@ -63,6 +145,9 @@ impl eframe::App for App {
         self.frames += 1;
         if !ctx.egui_wants_keyboard_input() {
             let key = |k| ctx.input(|i| i.key_pressed(k));
+            if key(Key::H) {
+                self.clean = !self.clean;
+            }
             if key(Key::Escape) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
@@ -141,75 +226,137 @@ impl eframe::App for App {
         }
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        egui::Panel::top("transport").show_inside(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("COLLIDER").strong().color(AQUA).size(17.));
-                egui::ComboBox::from_id_salt("preset")
-                    .selected_text(self.preset.map_or("Imported event", Demo::name))
-                    .show_ui(ui, |ui| {
-                        for &d in Demo::value_variants() {
-                            if ui
-                                .selectable_label(self.preset == Some(d), d.name())
-                                .clicked()
-                            {
-                                self.reset(Some(d))
+        if !self.clean {
+            egui::Panel::top("transport").show_inside(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Particle events", &["csv", "h5", "hdf5"])
+                            .pick_file()
+                    {
+                        match events::load(&path, usize::MAX, 1., self.args.seed) {
+                            Ok(w) => {
+                                self.args.data = Some(path);
+                                self.args.demo = None;
+                                self.args.scale = 1.;
+                                self.args.particles = None;
+                                self.origin = true;
+                                self.preset = None;
+                                self.replace(w);
+                                self.paused = true;
                             }
+                            Err(e) => self.message = format!("{e:#}"),
                         }
-                    });
-                if ui
-                    .button(if self.paused { "Run" } else { "Pause" })
-                    .clicked()
-                {
-                    self.paused = !self.paused;
-                    self.measure();
-                }
-                if ui.button("Step").clicked() {
-                    self.paused = true;
-                    self.w.step();
-                    self.measure();
-                }
-                if ui.button("Reset").clicked() {
-                    self.reset(None)
-                }
-                ui.separator();
-                ui.selectable_value(&mut self.view.voxels, false, "Particles");
-                ui.selectable_value(&mut self.view.voxels, true, "Voxels");
-                ui.toggle_value(&mut self.show_stats, "Monitor");
-                if ui.button("Export").clicked() {
-                    self.export()
-                }
+                    }
+                    if ui.button("Export").clicked() {
+                        self.export()
+                    }
+                    ui.separator();
+                    egui::ComboBox::from_id_salt("preset")
+                        .selected_text(self.preset.map_or("Imported event", Demo::name))
+                        .show_ui(ui, |ui| {
+                            for &d in Demo::value_variants() {
+                                if ui
+                                    .selectable_label(self.preset == Some(d), d.name())
+                                    .clicked()
+                                {
+                                    self.reset(Some(d))
+                                }
+                            }
+                        });
+                    if ui
+                        .button(if self.paused { "Run" } else { "Pause" })
+                        .clicked()
+                    {
+                        self.paused = !self.paused;
+                        self.measure();
+                    }
+                    if ui.button("Step").clicked() {
+                        self.paused = true;
+                        self.w.step();
+                        self.measure();
+                    }
+                    if ui.button("Reset").clicked() {
+                        self.reset(None)
+                    }
+                    ui.separator();
+                    if ui
+                        .selectable_value(&mut self.view.voxels, false, "Particles")
+                        .changed()
+                    {
+                        self.frame_scene();
+                    }
+                    if ui
+                        .selectable_value(&mut self.view.voxels, true, "Voxels")
+                        .changed()
+                    {
+                        self.frame_scene();
+                    }
+                    if !self.view.voxels
+                        && ui
+                            .toggle_value(&mut self.view.cinematic, "Cinematic")
+                            .changed()
+                    {
+                        self.frame_scene();
+                    }
+                    if ui
+                        .button("Layout")
+                        .on_hover_text("Restore default dock layout")
+                        .clicked()
+                    {
+                        self.dock = Some(workspace());
+                    }
+                    if ui.button("Hide UI").on_hover_text("H to restore").clicked() {
+                        self.clean = true;
+                    }
+                    if ui.button("Capture").clicked() {
+                        let path = format!("collider-{}.png", stamp());
+                        self.capture = Some(path);
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                                Default::default(),
+                            ));
+                    }
+                });
             });
-        });
-        egui::Panel::bottom("status").show_inside(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    if self.paused { GOLD } else { AQUA },
-                    if self.paused { "PAUSED" } else { "RUNNING" },
-                );
-                ui.monospace(format!(
-                    "N {}    step {}    t {:.5}    {:.2} ms/step    {:.0} fps",
-                    self.w.len(),
-                    self.w.steps,
-                    self.w.time,
-                    self.ms,
-                    self.fps
-                ));
-                ui.separator();
-                ui.small("Drag to orbit    Scroll to zoom");
+            egui::Panel::bottom("status").show_inside(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        if self.paused { GOLD } else { AQUA },
+                        if self.paused { "PAUSED" } else { "RUNNING" },
+                    );
+                    ui.monospace(format!(
+                        "N {}    step {}    t {:.5}    {:.2} ms/step    {:.0} fps",
+                        self.w.len(),
+                        self.w.steps,
+                        self.w.time,
+                        self.ms,
+                        self.fps
+                    ));
+                    ui.separator();
+                    if self.message.is_empty() {
+                        ui.small("Drag to orbit    Scroll to zoom    H to hide UI");
+                    } else {
+                        ui.colored_label(GOLD, &self.message);
+                    }
+                });
             });
-        });
-        egui::Panel::left("setup")
-            .default_size(269.)
-            .size_range(245.0..=400.)
-            .show_inside(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
-            });
-        if self.show_stats {
-            egui::Panel::right("measurements")
-                .default_size(225.)
-                .size_range(202.0..=360.)
+            egui::Panel::left("workspace")
+                .frame(egui::Frame::NONE)
+                .default_size(415.)
+                .size_range(340.0..=820.)
                 .show_inside(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.monitor(ui));
+                    let mut dock = self.dock.take().unwrap();
+                    let cfg = self.w.cfg;
+                    DockArea::new(&mut dock)
+                        .style(egui_dock::Style::from_egui(ui.style()))
+                        .show_leaf_close_all_buttons(false)
+                        .show_close_buttons(false)
+                        .show_inside(ui, self);
+                    self.dock = Some(dock);
+                    if self.paused && cfg != self.w.cfg {
+                        self.measure();
+                    }
                 });
         }
         let (rect, r) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
@@ -226,7 +373,7 @@ impl eframe::App for App {
     }
 }
 
-pub fn run(args: Args, w: World, log: Option<File>) -> Result<()> {
+pub fn run(args: Args, mut w: World, log: Option<File>) -> Result<()> {
     if let Some(path) = &args.screenshot {
         anyhow::ensure!(!path.exists(), "screenshot file already exists");
     }
@@ -244,19 +391,18 @@ pub fn run(args: Args, w: World, log: Option<File>) -> Result<()> {
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             cc.egui_ctx.global_style_mut(|s| {
-                s.spacing.item_spacing = egui::vec2(8., 7.);
-                s.spacing.button_padding = egui::vec2(9., 5.);
-                s.visuals.panel_fill = Color32::from_rgb(17, 25, 39);
-                s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(36, 51, 73);
-                s.visuals.widgets.inactive.weak_bg_fill = s.visuals.widgets.inactive.bg_fill;
-                s.visuals.selection.bg_fill = Color32::from_rgb(20, 101, 106);
-                s.visuals.override_text_color = Some(Color32::from_rgb(207, 220, 237));
+                s.spacing.item_spacing = egui::vec2(7., 5.);
+                s.spacing.button_padding = egui::vec2(8., 4.);
+                s.visuals.selection.bg_fill = Color32::from_rgb(12, 91, 134);
             });
             let rs = cc.wgpu_render_state.as_ref().ok_or("wgpu unavailable")?;
             eprintln!("Graphics adapter: {}", rs.adapter.get_info().name);
             let mut view = View::new(rs);
             view.voxels = args.voxels;
+            view.resolution = args.bins;
             let n = w.len();
+            view.cinematic = !args.ortho && n < 2500;
+            view.trails = n <= 4096;
             let paused = args.screenshot.is_some();
             let preset = args.demo.or_else(|| {
                 if args.data.is_some() {
@@ -267,7 +413,19 @@ pub fn run(args: Args, w: World, log: Option<File>) -> Result<()> {
                     Some(Demo::Default)
                 }
             });
-            Ok(Box::new(App {
+            let mut history = vec![];
+            if let Some(steps) = args.steps {
+                let stride = steps.div_ceil(180).max(1);
+                for i in 0..steps {
+                    if i % stride == 0 {
+                        view.record(&w);
+                        history.push(w.stats().row());
+                    }
+                    w.step();
+                }
+            }
+            let clean = args.clean;
+            let mut app = App {
                 w,
                 view,
                 args,
@@ -275,12 +433,12 @@ pub fn run(args: Args, w: World, log: Option<File>) -> Result<()> {
                 paused,
                 preset,
                 origin: true,
-                history: vec![],
+                history,
                 stats: Stats::default(),
                 last: Instant::now(),
                 ms: 0.,
                 fps: 0.,
-                tab: 0,
+                dock: Some(workspace()),
                 steps: if n > 2000 { 1 } else { 6 },
                 selected: None,
                 count: n,
@@ -291,8 +449,12 @@ pub fn run(args: Args, w: World, log: Option<File>) -> Result<()> {
                 budget: 0.,
                 message: String::new(),
                 frames: 0,
-                show_stats: true,
-            }))
+                clean,
+                capture: None,
+                metric: 0,
+            };
+            app.frame_scene();
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -314,7 +476,7 @@ struct App {
     last: Instant,
     ms: f64,
     fps: f32,
-    tab: usize,
+    dock: Option<DockState<Tab>>,
     steps: u32,
     selected: Option<u64>,
     count: usize,
@@ -325,85 +487,27 @@ struct App {
     budget: f64,
     message: String,
     frames: usize,
-    show_stats: bool,
+    clean: bool,
+    capture: Option<String>,
+    metric: usize,
 }
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.);
     ui.label(RichText::new(text).strong().color(AQUA).size(12.));
 }
-fn vector(ui: &mut Ui, label: &str, v: &mut DVec3) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        for i in 0..3 {
-            ui.add(
-                DragValue::new(&mut v[i])
-                    .speed(0.01)
-                    .prefix(["x ", "y ", "z "][i]),
-            );
-        }
-    });
-}
-fn physics(ui: &mut Ui, c: &mut Config) {
-    heading(ui, "PAIR POTENTIAL");
-    ui.add(
-        Slider::new(&mut c.coulomb, 0.0..=80.0)
-            .logarithmic(true)
-            .text("Coulomb"),
-    );
-    ui.add(
-        Slider::new(&mut c.gravity, 0.0..=25.)
-            .logarithmic(true)
-            .text("Gravity"),
-    );
-    ui.add(Slider::new(&mut c.soft, 0.01..=2.).text("Softening"));
-    ui.add(
-        Slider::new(&mut c.cutoff, 0.1..=c.half * 3.5)
-            .logarithmic(true)
-            .text("Cutoff"),
-    );
-    ui.add(Slider::new(&mut c.strong, 0.0..=50.).text("Gaussian well"));
-    if c.strong > 0. {
-        ui.add(Slider::new(&mut c.range, 0.05..=3.).text("Well width"));
-    }
-    heading(ui, "EXTERNAL FIELDS");
-    vector(ui, "E", &mut c.electric);
-    vector(ui, "B", &mut c.magnetic);
-    ui.add(Slider::new(&mut c.gm, 0.0..=600.).text("Central GM"));
-    if c.gm > 0. {
-        vector(ui, "At", &mut c.center);
-    }
-    ui.add(Slider::new(&mut c.drag, 0.0..=1.).text("Drag"));
-    heading(ui, "DYNAMICS");
-    ui.checkbox(&mut c.relativistic, "Relativistic kinematics");
-    ui.checkbox(&mut c.elastic, "Elastic contacts");
-    ui.add_enabled_ui(c.relativistic, |ui| {
-        ui.checkbox(&mut c.reactions, "Reactions on contact");
-        ui.checkbox(&mut c.decays, "Stochastic decays");
-    });
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .selectable_label(!c.periodic && !c.detector, "Reflect")
-            .clicked()
-        {
-            c.periodic = false;
-            c.detector = false;
-        }
-        if ui.selectable_label(c.periodic, "Periodic").clicked() {
-            c.periodic = true;
-            c.detector = false;
-        }
-        if ui.selectable_label(c.detector, "Detector").clicked() {
-            c.detector = true;
-            c.periodic = false;
-        }
-    });
-    ui.label(format!(
-        "Half-width {:.2}    Effective cutoff {:.2}",
-        c.half,
-        c.radius()
-    ));
-}
 impl App {
+    fn frame_scene(&mut self) {
+        self.view.zoom = if self.view.cinematic && !self.view.voxels {
+            match self.preset {
+                Some(Demo::Cluster) => 4.2,
+                Some(Demo::Gas) => 1.55,
+                Some(Demo::Default | Demo::Cyclotron | Demo::Minimal) => 2.6,
+                _ => 1.75,
+            }
+        } else {
+            1.
+        };
+    }
     fn reset(&mut self, demo: Option<Demo>) {
         let w = if let Some(d) = demo {
             self.preset = Some(d);
@@ -420,6 +524,9 @@ impl App {
         } else {
             self.preset.unwrap().build(self.args.seed, None)
         };
+        self.replace(w);
+    }
+    fn replace(&mut self, w: World) {
         self.w = w;
         self.count = self.w.len();
         self.history.clear();
@@ -427,6 +534,9 @@ impl App {
         self.gun = false;
         self.steps = if self.count > 2000 { 1 } else { 6 };
         self.view.reset();
+        self.view.cinematic = !self.args.ortho && self.count < 2500;
+        self.view.trails = self.count <= 4096;
+        self.frame_scene();
         self.message.clear();
         self.measure();
     }
@@ -527,57 +637,36 @@ impl App {
             self.pair()
         }
     }
-    fn controls(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            for (i, label) in ["Physics", "Source", "View"].iter().enumerate() {
-                ui.selectable_value(&mut self.tab, i, *label);
-            }
-        });
-        ui.separator();
-        match self.tab {
-            0 => physics(ui, &mut self.w.cfg),
-            1 => self.source(ui),
-            _ => {
-                let v = &mut self.view;
-                heading(ui, "CAMERA");
-                ui.add(
-                    Slider::new(&mut v.zoom, 0.25..=12.)
-                        .logarithmic(true)
-                        .text("Zoom"),
-                );
-                if ui.button("Reset view").clicked() {
-                    v.reset();
-                }
-                heading(ui, "PARTICLES");
-                ui.add(Slider::new(&mut v.size, 0.2..=5.).text("Radius scale"));
-                ui.checkbox(&mut v.trails, "Trails   T");
-                ui.checkbox(&mut v.flashes, "Flashes   F");
-                ui.checkbox(&mut v.photons, "Photons   Y");
-                heading(ui, "VOXEL DENSITY");
-                ui.add(Slider::new(&mut v.resolution, 4..=160).text("Bins / axis"));
-                ui.add(Slider::new(&mut v.slice, 0.01..=1.).text("Z fraction"));
-                ui.small(
-                    "Log particle count per bin. Blue = low, amber = high. Slice starts at −Z.",
-                );
-            }
-        }
-        ui.separator();
-        heading(ui, "INTEGRATION");
-        ui.add(
-            Slider::new(&mut self.w.cfg.dt, 0.000001..=0.02)
-                .logarithmic(true)
-                .max_decimals(7)
-                .text("Step dt"),
-        );
-        ui.add(Slider::new(&mut self.steps, 1..=32).text("Steps / frame"));
-        if !self.message.is_empty() {
-            ui.colored_label(GOLD, &self.message);
-        }
-    }
     fn monitor(&mut self, ui: &mut Ui) {
         let s = self.stats;
         let e = self.w.events;
-        heading(ui, "MEASUREMENTS");
+        ui.horizontal(|ui| {
+            for (i, label) in ["Kinetic", "Potential", "K + U", "Δ(K + U)"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.metric, i, label);
+            }
+        });
+        let base = self.history.first().map_or(0., |p| p[2] + p[3]);
+        let curve = egui_plot::PlotPoints::from_iter(self.history.iter().map(|p| {
+            [
+                p[0],
+                match self.metric {
+                    0 => p[2],
+                    1 => p[3],
+                    2 => p[2] + p[3],
+                    _ => p[2] + p[3] - base,
+                },
+            ]
+        }));
+        egui_plot::Plot::new(("energy", self.metric))
+            .height(145.)
+            .x_axis_label("Simulation time")
+            .y_axis_label("Energy")
+            .show(ui, |plot| {
+                plot.line(egui_plot::Line::new("Energy", curve).color(AQUA))
+            });
         egui::Grid::new("stats").spacing([18., 6.]).show(ui, |ui| {
             for (key, val) in [
                 ("Kinetic", s.kinetic),
@@ -592,32 +681,13 @@ impl App {
                 ui.end_row();
             }
         });
-        heading(ui, "KINETIC ENERGY   /   RECENT");
-        let points = &self.history[self.history.len().saturating_sub(200)..];
-        let peak = points.iter().map(|r| r[2]).fold(1e-12, f64::max);
-        let (r, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 50.), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(r, 4., Color32::from_rgb(8, 14, 25));
-        let graph = points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                egui::pos2(
-                    r.left() + i as f32 * r.width() / 199.,
-                    r.bottom() - 3. - 44. * (p[2] / peak) as f32,
-                )
-            })
-            .collect();
-        ui.painter()
-            .add(egui::Shape::line(graph, egui::Stroke::new(1.5_f32, AQUA)));
         ui.monospace(format!("Pairs {}   Rebuilds {}", s.pairs, s.rebuilds));
         ui.label(format!(
             "Elastic {}   Decays {}\nAnnihilation {}   Inelastic {}\nDetected {}   Captured {}",
             e.elastic, e.decays, e.annihilations, e.inelastic, e.hits, e.captures
         ));
-        ui.separator();
-        heading(ui, "INSPECTOR");
+    }
+    fn inspector(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button("Next   Tab").clicked() {
                 self.next()

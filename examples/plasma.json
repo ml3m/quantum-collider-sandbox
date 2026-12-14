@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "demo": "plasma",
+  "seed": 42,
+  "particles": 512,
+  "steps": 100,
+  "config": {
+    "dt": 0.001,
+    "coulomb": 0.4,
+    "magnetic": [0, 0, 0.1]
+  }
+}

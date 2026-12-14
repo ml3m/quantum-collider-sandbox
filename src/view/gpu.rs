@@ -11,6 +11,9 @@ pub(super) struct Camera {
     rotation: [[f32; 4]; 3],
     scale: [f32; 3],
     pub world_per_point: f32,
+    pub cinematic: f32,
+    distance: f32,
+    viewport: [f32; 2],
 }
 
 impl Camera {
@@ -25,6 +28,9 @@ impl Camera {
                 -0.2 / half,
             ],
             world_per_point,
+            cinematic: 0.,
+            distance: 1.8 * half,
+            viewport: [size.x, size.y],
         }
     }
 }
@@ -64,6 +70,8 @@ pub(super) struct Renderer {
 // The callback holds cheap wgpu handles only. CPU staging memory stays in View.
 #[derive(Clone)]
 pub(super) struct Frame {
+    background: wgpu::RenderPipeline,
+    cinematic: bool,
     pipelines: [wgpu::RenderPipeline; 4],
     bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
@@ -142,16 +150,19 @@ impl Renderer {
             label: Some("collider view"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pipeline = |vertex: &str, fragment: &str, solid: bool| {
+        let instances = [wgpu::VertexBufferLayout {
+            array_stride: size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Unorm8x4],
+        }];
+        let pipeline = |vertex: &str, fragment: &str, solid: bool, buffers: &[_]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(fragment), layout: Some(&pipeline_layout),
+                label: Some(fragment),
+                layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
-                    module: &module, entry_point: Some(vertex),
-                    buffers: &[wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Instance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Unorm8x4],
-                    }],
+                    module: &module,
+                    entry_point: Some(vertex),
+                    buffers,
                     compilation_options: Default::default(),
                 },
                 primitive: Default::default(),
@@ -159,13 +170,16 @@ impl Renderer {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(solid),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(), bias: Default::default(),
+                    stencil: Default::default(),
+                    bias: Default::default(),
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &module, entry_point: Some(fragment),
+                    module: &module,
+                    entry_point: Some(fragment),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: rs.target_format, blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        format: rs.target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions {
@@ -173,15 +187,18 @@ impl Renderer {
                         ..Default::default()
                     },
                 }),
-                multiview_mask: None, cache: None,
+                multiview_mask: None,
+                cache: None,
             })
         };
         let frame = Frame {
+            background: pipeline("fullscreen", "sky", false, &[]),
+            cinematic: false,
             pipelines: [
-                pipeline("sprite", "sphere", true),
-                pipeline("cube", "surface", true),
-                pipeline("line", "stroke", false),
-                pipeline("sprite", "effect", false),
+                pipeline("sprite", "sphere", true, &instances),
+                pipeline("cube", "surface", true, &instances),
+                pipeline("line", "stroke", false, &instances),
+                pipeline("sprite", "effect", false, &instances),
             ],
             bind_group,
             instances: instance_buffer(device, 4096),
@@ -211,6 +228,7 @@ impl Renderer {
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::bytes_of(&camera));
         self.queue.write_buffer(&frame.instances, 0, data);
+        frame.cinematic = camera.cinematic > 0.5;
         frame.ends = [spheres, solids, lines, items.len() as u32];
         frame.clone()
     }
@@ -224,6 +242,10 @@ impl egui_wgpu::CallbackTrait for Frame {
         _: &egui_wgpu::CallbackResources,
     ) {
         pass.set_bind_group(0, &self.bind_group, &[]);
+        if self.cinematic {
+            pass.set_pipeline(&self.background);
+            pass.draw(0..3, 0..1);
+        }
         pass.set_vertex_buffer(0, self.instances.slice(..));
         let mut start = 0;
         for ((pipeline, end), vertices) in self.pipelines.iter().zip(self.ends).zip([6, 18, 6, 6]) {

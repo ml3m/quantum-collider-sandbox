@@ -6,6 +6,7 @@ use collider::{
     sim::{Stats, World, plasma},
 };
 use std::{fs::File, io::Write, path::PathBuf, time::Instant};
+mod experiment;
 
 #[cfg(feature = "desktop")]
 mod ui;
@@ -35,8 +36,22 @@ struct Args {
     data: Option<PathBuf>,
     #[arg(long, default_value_t = 1.)]
     scale: f64,
-    #[arg(long, requires = "steps")]
+    #[arg(long)]
     export: Option<PathBuf>,
+    /// Run a versioned JSON experiment.
+    #[arg(long,conflicts_with_all=["demo","particles","data","steps","seed","verify","bench"])]
+    experiment: Option<PathBuf>,
+    /// Export quantitative number density and cell moments as CSV.
+    #[arg(long,conflicts_with_all=["verify","bench"])]
+    density: Option<PathBuf>,
+    #[arg(long,default_value_t=32,value_parser=clap::value_parser!(u32).range(1..=1024))]
+    bins: u32,
+    #[cfg(feature = "desktop")]
+    #[arg(long)]
+    clean: bool,
+    #[cfg(feature = "desktop")]
+    #[arg(long)]
+    ortho: bool,
     #[arg(long)]
     log_physics: bool,
     #[cfg(feature = "desktop")]
@@ -44,7 +59,7 @@ struct Args {
     voxels: bool,
     /// Save an app frame to PNG and exit. Use --steps to pre-roll.
     #[cfg(feature = "desktop")]
-    #[arg(long,conflicts_with_all=["bench","verify","export"])]
+    #[arg(long,conflicts_with_all=["bench","verify","export","experiment","density","log_physics"])]
     screenshot: Option<PathBuf>,
 }
 
@@ -172,7 +187,16 @@ fn main() -> Result<()> {
     if args.verify {
         return verify(args.steps.unwrap_or(1000), args.seed);
     }
-    let mut w = args.initial()?;
+    let (mut w, steps) = if let Some(path) = &args.experiment {
+        let (w, n) = experiment::load(path)?;
+        (w, Some(n))
+    } else {
+        (args.initial()?, args.steps)
+    };
+    ensure!(
+        steps.is_some() || (args.export.is_none() && args.density.is_none()),
+        "export requires --steps or --experiment"
+    );
     let mut log = if args.log_physics {
         std::fs::create_dir_all("data/logs")?;
         let path = format!("data/logs/physics_{}.jsonl", stamp());
@@ -181,12 +205,23 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    if let Some(steps) = args.steps {
-        let mut series = vec![sample(&mut w, &mut log)?.row()];
+    #[cfg(feature = "desktop")]
+    if args.screenshot.is_some() {
+        return ui::run(args, w, log);
+    }
+    if let Some(steps) = steps {
+        let mut series = Vec::new();
+        let start = sample(&mut w, &mut log)?;
+        if args.export.is_some() {
+            series.push(start.row());
+        }
         for i in 1..=steps {
             w.step();
             if i % 10 == 0 || i == steps {
-                series.push(sample(&mut w, &mut log)?.row())
+                let s = sample(&mut w, &mut log)?;
+                if args.export.is_some() {
+                    series.push(s.row());
+                }
             }
         }
         println!(
@@ -196,9 +231,8 @@ fn main() -> Result<()> {
         if let Some(path) = &args.export {
             events::save(path, &w, &series)?;
         }
-        #[cfg(feature = "desktop")]
-        if args.screenshot.is_some() {
-            return ui::run(args, w, log);
+        if let Some(path) = &args.density {
+            collider::density::save(path, &w, args.bins)?;
         }
         return Ok(());
     }

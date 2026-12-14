@@ -2,6 +2,9 @@ struct Camera {
     rotation: mat3x3f,
     scale: vec3f,
     world_per_point: f32,
+    cinematic: f32,
+    distance: f32,
+    viewport: vec2f,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 override srgb_target: bool = false;
@@ -15,7 +18,7 @@ struct Instance {
 
 struct Vertex {
     @builtin(position) position: vec4f,
-    @location(0) uv: vec2f,
+    @location(0) @interpolate(linear) uv: vec2f,
     @location(1) color: vec4f,
     @location(2) size: f32,
 }
@@ -24,23 +27,99 @@ const QUAD = array(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1),
                    vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1));
 const LIGHT = vec3f(-0.44, 0.66, 0.61);
 
-fn project(p: vec3f) -> vec4f {
+fn orthographic(p: vec3f) -> vec4f {
     return vec4f(p * camera.scale + vec3f(0, 0, 0.5), 1);
+}
+
+// w is one at the origin, so camera.scale still sets the focal scale there.
+// An infinite far plane keeps tracks continuous outside the simulation box.
+const NEAR = 0.02;
+fn project(p: vec3f) -> vec4f {
+    if camera.cinematic > 0.5 {
+        let w = 1.0 - p.z / camera.distance;
+        return vec4f(p.xy * camera.scale.xy, w - NEAR, w);
+    }
+    return orthographic(p);
 }
 
 // Species and palette colors are display RGB, as in egui.
 fn output_color(rgb: vec3f, alpha: f32) -> vec4f {
     if srgb_target {
+        if camera.cinematic > 0.5 {
+            let c = saturate(rgb);
+            let linear = select(c / 12.92, pow((c + 0.055) / 1.055, vec3f(2.4)), c > vec3f(0.04045));
+            return vec4f(linear, alpha);
+        }
         return vec4f(pow(max(rgb, vec3f(0)), vec3f(2.2)), alpha);
     }
     return vec4f(rgb, alpha);
 }
 
-@vertex fn sprite(inst: Instance) -> Vertex {
+struct SkyVertex {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex fn fullscreen(@builtin(vertex_index) i: u32) -> SkyVertex {
+    let uv = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3))[i];
+    return SkyVertex(vec4f(uv, 1, 1), uv);
+}
+
+// One candidate per cell, in logical points so the sky stays still on zoom.
+fn stars(p: vec2f) -> vec3f {
+    let cell = p / 54.0;
+    var seed = fract(floor(cell).xyx * vec3f(0.1031, 0.1030, 0.0973));
+    seed += dot(seed, seed.yzx + 33.33);
+    let random = fract((seed.xxy + seed.yzz) * seed.zyx);
+    let d = (fract(cell) - mix(vec2f(0.07), vec2f(0.93), random.xy)) * 54.0;
+    let intensity = smoothstep(0.65, 1.0, random.z);
+    let light = exp2(-dot(d, d) * (3.8 - 2.5 * intensity));
+    let tint = mix(vec3f(0.55, 0.73, 1.0), vec3f(1.0, 0.86, 0.68), random.x);
+    return tint * light * intensity * (0.15 + 0.38 * pow(intensity, 12.0));
+}
+
+@fragment fn sky(v: SkyVertex) -> @location(0) vec4f {
+    let uv = v.uv;
+    let p = uv * camera.viewport * 0.5;
+    let vignette = exp2(-1.65 * dot(uv, uv));
+    let tint = mix(vec3f(0.045, 0.020, 0.052), vec3f(0.018, 0.048, 0.095),
+                   saturate(0.58 + 0.42 * uv.y - 0.32 * uv.x));
+    // Break up banding in the near-black gradient with sub-level dither.
+    let noise = fract(52.982 * fract(dot(floor(v.position.xy), vec2f(0.06711, 0.00584))));
+    let base = vec3f(0.013, 0.017, 0.034) + tint * vignette + (noise - 0.5) / 255.0;
+    return output_color(base + stars(p), 1.0);
+}
+
+struct Sprite {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) color: vec4f,
+    @location(2) size: f32,
+    @location(3) eye: vec3f,
+}
+
+@vertex fn sprite(inst: Instance) -> Sprite {
     let size = inst.center_size.w;
-    let uv = QUAD[inst.vertex];
-    let p = camera.rotation * inst.center_size.xyz + vec3f(uv * abs(size), 0);
-    return Vertex(project(p), uv, inst.color, size);
+    let center = camera.rotation * inst.center_size.xyz;
+    let eye = vec3f(0, 0, camera.distance) - center;
+    var uv = QUAD[inst.vertex];
+    if camera.cinematic > 0.5 {
+        // Bound the projected sphere by the tangent rays in XZ and YZ.
+        // Off axis its silhouette can extend past the center-plane square.
+        let q = eye.z * eye.z - size * size;
+        if q > 0.001 * size * size {
+            let extent = eye.z * sqrt(eye.xy * eye.xy + q) / q;
+            let pad = camera.world_per_point * eye.z / (camera.distance * abs(size));
+            uv = center.xy * abs(size) / q + uv * (extent + pad);
+        } else {
+            // Tangent bounds become unbounded at the eye plane. Test only
+            // the rays through the viewport when a sphere straddles it.
+            let half_span = (eye.z / camera.distance) / camera.scale.xy;
+            uv = (uv * half_span - center.xy) / abs(size);
+        }
+    }
+    let p = center + vec3f(uv * abs(size), 0);
+    return Sprite(project(p), uv, inst.color, size, eye);
 }
 
 struct Hit {
@@ -48,7 +127,48 @@ struct Hit {
     @builtin(frag_depth) depth: f32,
 }
 
-@fragment fn sphere(v: Vertex) -> Hit {
+// Closest point on this pixel's ray, relative to the center in sphere radii.
+fn closest(v: Sprite, view: vec3f) -> vec3f {
+    let offset = vec3f(v.uv, 0);
+    return offset - view * dot(view, offset);
+}
+
+fn lit_sphere(v: Sprite) -> Hit {
+    let view = normalize(v.eye - vec3f(v.uv * v.size, 0));
+    let foot = closest(v, view);
+    let r2 = dot(foot, foot);
+    let aa = clamp(0.5 * fwidth(r2), 0.00001, 1.0);
+    // Broaden subpixel glints to avoid flicker on distant particles.
+    let gloss = 165.0 / (1.0 + 9.0 * dot(dpdx(foot), dpdx(foot)));
+    if r2 >= 1.0 + aa { discard; }
+    let facing = sqrt(max(0.0, 1.0 - r2));
+    let n = normalize(foot + facing * view);
+    let w = (v.eye.z - n.z * v.size) / camera.distance;
+    if w <= NEAR { discard; }
+
+    // Warm grazing key, blue bounce from below and a thin counter-light.
+    let key = normalize(vec3f(0.86, 0.47, 0.22));
+    let ndl = dot(n, key);
+    let diffuse = smoothstep(-0.32, 1.0, ndl);
+    let bounce = saturate(dot(n, vec3f(-0.68, -0.67, 0.25)));
+    let albedo = v.color.rgb;
+    var color = albedo * (vec3f(0.135, 0.145, 0.215) + vec3f(1.0, 0.96, 0.88) * diffuse);
+    color += albedo * vec3f(0.10, 0.16, 0.30) * bounce * bounce;
+    let rim = pow(1.0 - facing, 2.6);
+    let edge = mix(vec3f(0.42, 0.63, 1.0), vec3f(1.0, 0.92, 0.76), diffuse);
+    color += rim * (albedo * 0.40 + edge * (0.12 + 0.32 * abs(ndl)));
+
+    // A broad satin reflection surrounds the small white glint.
+    let h = saturate(dot(n, normalize(key + view)));
+    color += mix(albedo, vec3f(1), 0.52) * (0.23 * pow(h, 19.0));
+    color += vec3f(1.0, 0.98, 0.94) * (0.72 * sqrt(gloss / 165.0) * pow(h, gloss));
+    color *= 1.0 - 0.28 * smoothstep(0.92, 1.94, w);
+    let coverage = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r2);
+    return Hit(output_color(color, coverage), 1.0 - NEAR / w);
+}
+
+@fragment fn sphere(v: Sprite) -> Hit {
+    if camera.cinematic > 0.5 { return lit_sphere(v); }
     let r2 = dot(v.uv, v.uv);
     let aa = min(1.0, fwidth(r2));
     if r2 >= 1.0 { discard; }
@@ -74,7 +194,7 @@ struct Hit {
                         + camera.rotation[(face + 2u) % 3u] * uv.y;
     let p = camera.rotation * inst.center_size.xyz + offset * inst.center_size.w;
     let shade = 0.71 + 0.37 * dot(normal, LIGHT);
-    return Vertex(project(p), uv, vec4f(inst.color.rgb * shade, 1), 0.0);
+    return Vertex(orthographic(p), uv, vec4f(inst.color.rgb * shade, 1), 0.0);
 }
 
 @fragment fn surface(v: Vertex) -> @location(0) vec4f {
@@ -85,23 +205,48 @@ struct Hit {
 @vertex fn line(inst: Instance) -> Vertex {
     let a = camera.rotation * inst.center_size.xyz;
     let b = camera.rotation * inst.end;
-    let delta = b.xy - a.xy;
+    let start = project(a);
+    let end = project(b);
+    // Screen-space direction without division at the eye plane. Extrude in
+    // points after projection so thin tracks stay legible at long range.
+    let delta = b.xy * start.w - a.xy * end.w;
     let side = vec2f(-delta.y, delta.x) * inverseSqrt(max(dot(delta, delta), 1e-20));
     let uv = QUAD[inst.vertex];
-    let width = 0.5 * (inst.center_size.w + 1.0);
-    let p = select(a, b, uv.x > 0.0) + vec3f(side * width * camera.world_per_point * uv.y, 0);
-    return Vertex(project(p), uv, inst.color, width);
+    var width = 0.5 * (inst.center_size.w + 1.0);
+    if camera.cinematic > 0.5 {
+        // History alpha follows the age of each segment. Include room for
+        // a soft fringe outside the tapered core.
+        width = 0.5 * inst.center_size.w * (0.32 + 0.88 * sqrt(inst.color.a)) + 2.0;
+    }
+    let p = select(start, end, uv.x > 0.0);
+    let offset = side * width * camera.world_per_point * uv.y * p.w * camera.scale.xy;
+    return Vertex(p + vec4f(offset, 0, 0), uv, inst.color, width);
 }
 
 @fragment fn stroke(v: Vertex) -> @location(0) vec4f {
+    if camera.cinematic > 0.5 {
+        let d = abs(v.uv.y) * v.size;
+        let radius = v.size - 2.0;
+        let core = saturate(radius + 0.5 - d) - saturate(0.5 - radius - d);
+        let halo = exp2(-1.4 * d * d) * 0.19;
+        let brightness = sqrt(v.color.a);
+        let color = mix(v.color.rgb, vec3f(1), 0.22 * core * brightness);
+        return output_color(color, saturate((core + halo) * v.color.a * 1.12));
+    }
     let coverage = clamp((1.0 - abs(v.uv.y)) * v.size, 0.0, 1.0);
     return output_color(v.color.rgb, v.color.a * coverage);
 }
 
-@fragment fn effect(v: Vertex) -> @location(0) vec4f {
-    let r = length(v.uv);
+@fragment fn effect(v: Sprite) -> @location(0) vec4f {
+    var r = length(v.uv);
+    var radius = abs(v.size) / camera.world_per_point;
+    if camera.cinematic > 0.5 {
+        let view = normalize(v.eye - vec3f(v.uv * abs(v.size), 0));
+        r = length(closest(v, view));
+        radius *= camera.distance / v.eye.z;
+    }
     if v.size < 0.0 {
-        let distance = (1.0 - r) * abs(v.size) / camera.world_per_point;
+        let distance = (1.0 - r) * radius;
         let ring = 1.0 - smoothstep(0.5, 1.5, abs(distance - 2.0));
         return output_color(v.color.rgb, ring);
     }

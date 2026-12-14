@@ -7,7 +7,7 @@ rust-version = "1.92"
 
 [features]
 default = ["desktop", "hdf5"]
-desktop = ["dep:eframe", "dep:bytemuck", "dep:png"]
+desktop = ["dep:eframe", "dep:bytemuck", "dep:png", "dep:egui_dock", "dep:egui_plot", "dep:rfd"]
 hdf5 = ["dep:hdf5-metno"]
 
 [dependencies]
@@ -16,6 +16,9 @@ bytemuck = { version = "1", features = ["derive"], optional = true }
 clap = { version = "4", features = ["derive"] }
 csv = "1"
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"], optional = true }
+egui_dock = { version = "0.19", optional = true }
+egui_plot = { version = "0.35", optional = true }
+rfd = { version = "0.17", optional = true }
 glam = { version = "0.32", features = ["serde"] }
 hdf5-metno = { version = "0.15", optional = true }
 png = { version = "0.18", optional = true }

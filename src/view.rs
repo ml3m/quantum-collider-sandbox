@@ -10,7 +10,7 @@ use collider::{
     sim::World,
 };
 use eframe::{egui, egui_wgpu};
-use glam::{DVec3, Mat3, UVec3, Vec3};
+use glam::{Mat3, UVec3, Vec3};
 use gpu::{Camera, Instance, Renderer};
 
 const YAW: f32 = -0.44;
@@ -22,6 +22,7 @@ pub struct View {
     pub zoom: f32,
     pub size: f32,
     pub voxels: bool,
+    pub cinematic: bool,
     pub trails: bool,
     pub flashes: bool,
     pub photons: bool,
@@ -42,6 +43,7 @@ impl View {
             zoom: 1.,
             size: 1.,
             voxels: false,
+            cinematic: false,
             trails: true,
             flashes: true,
             photons: true,
@@ -61,6 +63,13 @@ impl View {
         self.history.clear();
     }
 
+    pub fn record(&mut self, w: &World) {
+        if self.trails && !self.voxels {
+            self.instances.clear();
+            self.history
+                .draw(w, self.photons, None, &mut self.instances);
+        }
+    }
     pub fn paint(
         &mut self,
         ui: &mut egui::Ui,
@@ -75,7 +84,11 @@ impl View {
             .rect_filled(rect, 0., egui::Color32::from_rgb(7, 12, 23));
         let half = (w.cfg.half as f32).max(1e-6);
         let rotation = Mat3::from_rotation_x(self.pitch) * Mat3::from_rotation_y(self.yaw);
-        let camera = Camera::new(rect.size(), half, rotation, self.zoom);
+        let mut camera = Camera::new(rect.size(), half, rotation, self.zoom);
+        let cinematic = self.cinematic && !self.voxels;
+        if cinematic {
+            camera.cinematic = 1.;
+        }
         let point = camera.world_per_point;
         let items = &mut self.instances;
         items.clear();
@@ -94,7 +107,12 @@ impl View {
                 if !self.photons && w.kind[i] == PHOTON {
                     continue;
                 }
-                let radius = ((0.085 + s.radius as f32) * self.size).max(point * 1.65);
+                let radius = ((if cinematic {
+                    0.04 + 2.9 * s.radius as f32
+                } else {
+                    0.085 + s.radius as f32
+                }) * self.size)
+                    .max(point * 1.65);
                 let pos = w.x[i].as_vec3();
                 items.push(Instance::object(pos, radius, s.color));
                 if Some(i) == selected {
@@ -109,7 +127,9 @@ impl View {
         }
         let solids = items.len() as u32;
 
-        box_edges(items, half, rotation);
+        if !cinematic {
+            box_edges(items, half, rotation);
+        }
         if self.trails && !self.voxels {
             self.history.draw(w, self.photons, selected, items);
         } else {
@@ -182,13 +202,10 @@ impl Density {
                 continue;
             }
             // Include particles exactly on the positive boundary in the last bin.
-            let ijk = ((x + DVec3::splat(half)) / step)
-                .as_uvec3()
-                .min(UVec3::splat(n - 1));
-            let count = self
-                .cells
-                .entry(ijk.x + n * (ijk.y + n * ijk.z))
-                .or_default();
+            let Some(key) = collider::density::cell(x, half, n) else {
+                continue;
+            };
+            let count = self.cells.entry(key).or_default();
             *count += 1;
             peak = peak.max(*count);
         }
@@ -224,7 +241,7 @@ fn ramp(t: f32) -> [f32; 3] {
 
 // Keep both the history and upload bounded in very large worlds.
 const TRACKS: usize = 4096;
-const SAMPLES: usize = 41;
+const SAMPLES: usize = 181;
 
 #[derive(Default)]
 struct History {
@@ -310,6 +327,7 @@ impl History {
 mod tests {
     use super::*;
     use collider::{catalog::PROTON, sim::Config};
+    use glam::DVec3;
 
     #[test]
     fn density_preserves_boundary_bins_and_colors_across_slices() {

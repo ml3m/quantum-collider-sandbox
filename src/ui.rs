@@ -254,7 +254,7 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         if !self.clean {
-            egui::Panel::top("transport").show_inside(ui, |ui| {
+            egui::Panel::top("transport").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Open…").clicked()
                         && let Some(path) = rfd::FileDialog::new()
@@ -382,7 +382,7 @@ impl eframe::App for App {
                     }
                 });
             });
-            egui::Panel::bottom("status").show_inside(ui, |ui| {
+            egui::Panel::bottom("status").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         if self.paused { GOLD } else { AQUA },
@@ -408,7 +408,7 @@ impl eframe::App for App {
                 .frame(egui::Frame::NONE)
                 .default_size((ui.available_width() * 0.31).clamp(340., 415.))
                 .size_range(340.0..=(ui.available_width() * 0.55).clamp(340., 820.))
-                .show_inside(ui, |ui| {
+                .show(ui, |ui| {
                     let mut dock = self.dock.take().unwrap();
                     let cfg = self.w.cfg;
                     DockArea::new(&mut dock)

@@ -458,19 +458,7 @@ impl World {
                     && let Some(children) =
                         reaction::collide(a, b, self.p[i], self.p[j], &mut self.rng)
                 {
-                    if matches!(
-                        (a, b),
-                        (0, 1)
-                            | (1, 0)
-                            | (2, 3)
-                            | (3, 2)
-                            | (4, 5)
-                            | (5, 4)
-                            | (26, 27)
-                            | (27, 26)
-                            | (28, 29)
-                            | (29, 28)
-                    ) {
+                    if species(a).lepton_num != 0 || species(a).baryon_num != 0 {
                         self.events.annihilations += 1
                     } else {
                         self.events.inelastic += 1

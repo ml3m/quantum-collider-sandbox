@@ -7,7 +7,7 @@ use collider::{
     sim::{C, World},
 };
 use eframe::egui::{self, ComboBox, DragValue, Ui};
-use egui_plot::{Bar, BarChart, Plot, PlotPoint, Points};
+use egui_plot::{Bar, BarChart, HoverPosition, Plot, PlotPoint, Points};
 use glam::DVec3;
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 use std::{f64::consts::TAU, fmt::Write};
@@ -356,7 +356,7 @@ impl Instruments {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Channel {
     Speed,
     Kinetic,
@@ -743,7 +743,13 @@ impl Analysis {
             .height(220.)
             .x_axis_label(self.x.name())
             .y_axis_label(self.y.name())
-            .label_formatter(|_, p| format!("X {:.12e}\nY {:.12e}", p.x, p.y))
+            .label_formatter(|hover| {
+                let position = match hover {
+                    HoverPosition::NearDataPoint { position, .. }
+                    | HoverPosition::Elsewhere { position } => position,
+                };
+                Some(format!("X {:.12e}\nY {:.12e}", position.x, position.y))
+            })
             .show(ui, |plot| {
                 let series: Vec<_> = points.iter().map(|&(_, p)| p).collect();
                 plot.points(Points::new("Particles", series).radius(2_f32).color(AQUA));

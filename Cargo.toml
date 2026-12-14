@@ -23,7 +23,7 @@ rfd = { version = "0.17", optional = true }
 glam = { version = "0.32", features = ["serde"] }
 hdf5-metno = { version = "0.15", optional = true }
 png = { version = "0.18", optional = true }
-rand = "0.9"
+rand = "0.10"
 rand_chacha = {version="0.9", features=["serde"]}
 rayon = "1"
 serde = {version = "1", features = ["derive"]}

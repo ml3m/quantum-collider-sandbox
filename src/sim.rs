@@ -337,9 +337,31 @@ impl World {
     }
 
     pub fn step(&mut self) {
+        // Limit travel per contact check. This resolves fast head-on passes,
+        // though arbitrarily grazing impacts still require refinement.
+        let dt = self.cfg.dt;
+        let checks = if self.cfg.elastic || self.cfg.reactions {
+            let vmax = if self.cfg.relativistic {
+                C
+            } else {
+                (0..self.len())
+                    .map(|i| self.velocity(i).length())
+                    .fold(0., f64::max)
+            };
+            (vmax * dt / 0.025).ceil().clamp(1., 4096.) as usize
+        } else {
+            1
+        };
+        for _ in 0..checks {
+            self.advance(dt / checks as f64);
+        }
+        self.steps += 1;
+        self.time += dt;
+    }
+    fn advance(&mut self, dt: f64) {
         self.forces();
         let c = self.cfg;
-        let h = c.dt * 0.5;
+        let h = dt * 0.5;
         let magnet = c.magnetic != DVec3::ZERO;
         let drag = (-h * c.drag).exp();
         let mut lost = false;
@@ -358,12 +380,13 @@ impl World {
                 p += (p + p.cross(t)).cross(t) * (2. / (1. + t.length_squared()));
                 self.x[i] += (v + velocity(p, m, c.relativistic)) * h;
             } else {
-                self.x[i] += v * c.dt;
+                self.x[i] += v * dt;
             }
             let x = &mut self.x[i];
             if x.abs().max_element() > c.half {
                 if c.detector {
                     self.events.hits += 1;
+                    self.p[i] = p;
                     self.events.detected_energy += self.kinetic(i);
                     self.removed[i] = true;
                     lost = true;
@@ -403,14 +426,12 @@ impl World {
             }
         }
         self.flashes.retain_mut(|(_, life)| {
-            *life -= 5. * c.dt;
+            *life -= 5. * dt;
             *life > 0.
         });
         if c.elastic || c.reactions || c.decays {
-            self.contacts();
+            self.contacts(dt);
         }
-        self.steps += 1;
-        self.time += c.dt;
     }
     fn compact(&mut self) {
         for i in (0..self.len()).rev() {
@@ -419,7 +440,7 @@ impl World {
             }
         }
     }
-    fn contacts(&mut self) {
+    fn contacts(&mut self, dt: f64) {
         let c = self.cfg;
         for i in 0..self.len() {
             if self.removed[i] || self.frozen[i] {
@@ -427,8 +448,7 @@ impl World {
             }
             if c.decays
                 && c.relativistic
-                && let Some(children) =
-                    reaction::decay(self.kind[i], self.p[i], c.dt, &mut self.rng)
+                && let Some(children) = reaction::decay(self.kind[i], self.p[i], dt, &mut self.rng)
             {
                 self.events.decays += 1;
                 self.removed[i] = true;
@@ -450,10 +470,8 @@ impl World {
                     continue;
                 }
                 let relative = self.velocity(i) - self.velocity(j);
-                if d.dot(relative) > 0. {
-                    continue;
-                }
-                if c.reactions
+                if d.dot(relative) <= 0.
+                    && c.reactions
                     && c.relativistic
                     && let Some(children) =
                         reaction::collide(a, b, self.p[i], self.p[j], &mut self.rng)
@@ -474,17 +492,16 @@ impl World {
                         .extend(children.into_iter().map(|(k, p)| (k, center, p)));
                     break;
                 }
-                if c.elastic && self.mass[i] > 0. && self.mass[j] > 0. && relative != DVec3::ZERO {
-                    let n = d.normalize_or(-relative.normalize());
+                if c.elastic && self.mass[i] > 0. && self.mass[j] > 0. {
+                    let n = d.normalize_or(-relative.normalize_or_zero());
                     let impulse = if c.relativistic {
-                        // Reflect the normal component in the frame of zero normal momentum.
-                        let e = inertia(self.p[i], self.mass[i], true);
-                        let v = n.dot(self.p[i] + self.p[j])
-                            / (e + inertia(self.p[j], self.mass[j], true));
-                        2. * (v * e - n.dot(self.p[i])) / (1. - (v / C).powi(2))
+                        crate::elastic::impulse(self.p[i], self.p[j], self.mass[i], self.mass[j], n)
                     } else {
                         -2. * n.dot(relative) / (self.mass[i].recip() + self.mass[j].recip())
                     };
+                    if impulse <= 0. {
+                        continue;
+                    }
                     self.p[i] += n * impulse;
                     self.p[j] -= n * impulse;
                     self.events.elastic += 1;

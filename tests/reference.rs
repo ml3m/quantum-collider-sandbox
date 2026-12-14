@@ -1,5 +1,6 @@
 use collider::sim::{Config, World};
 use glam::{DVec3, dvec3};
+use rand::{Rng, SeedableRng, rngs::SmallRng};
 
 const PROTON: usize = 26;
 const ANTIPROTON: usize = 27;
@@ -18,47 +19,53 @@ fn config() -> Config {
     }
 }
 
+fn wrap(r: DVec3, half: f64) -> DVec3 {
+    let width = 2.0 * half;
+    r - width * (r / width + DVec3::splat(0.5)).floor()
+}
+
+fn direct_force(cfg: Config, kind: &[usize], x: &[DVec3], i: usize) -> DVec3 {
+    let kernel = |r2: f64| (r2 + cfg.soft.powi(2)).powf(-1.5);
+    let cutoff2 = cfg.cutoff.powi(2);
+    let mut force = DVec3::ZERO;
+    for j in 0..x.len() {
+        if i == j {
+            continue;
+        }
+        let r = wrap(x[i] - x[j], cfg.half);
+        let r2 = r.length_squared();
+        if r2 < cutoff2 {
+            let sign = if kind[i] == kind[j] { 1.0 } else { -1.0 };
+            force += r * (cfg.coulomb * sign * (kernel(r2) - kernel(cutoff2)));
+        }
+    }
+    force
+}
+
 // Unit masses. Recompute every ordered pair at each half-kick, without a pair list.
-fn check_direct(initial: &[(usize, DVec3, DVec3)], steps: usize) {
+fn check_direct(initial: &[(usize, DVec3, DVec3)], steps: usize) -> World {
     let cfg = config();
-    let mut world = World::new(config(), 42);
+    let mut world = World::new(cfg, 42);
+    let mut kinds = Vec::new();
     let mut x = Vec::new();
     let mut p = Vec::new();
     for &(kind, position, velocity) in initial {
         world.add(kind, position, velocity);
+        kinds.push(kind);
         x.push(position);
         p.push(velocity);
     }
 
-    let width = 2.0 * cfg.half;
-    let wrap = |r: DVec3| r - width * (r / width + DVec3::splat(0.5)).floor();
-    let kernel = |r2: f64| (r2 + cfg.soft.powi(2)).powf(-1.5);
-    let cutoff2 = cfg.cutoff.powi(2);
     let kick = |x: &[DVec3], p: &mut [DVec3]| {
-        for i in 0..x.len() {
-            for j in 0..x.len() {
-                if i == j {
-                    continue;
-                }
-                let r = wrap(x[i] - x[j]);
-                let r2 = r.length_squared();
-                if r2 < cutoff2 {
-                    let sign = if initial[i].0 == initial[j].0 {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    p[i] +=
-                        r * (0.5 * cfg.dt * cfg.coulomb * sign * (kernel(r2) - kernel(cutoff2)));
-                }
-            }
+        for (i, momentum) in p.iter_mut().enumerate() {
+            *momentum += direct_force(cfg, &kinds, x, i) * (0.5 * cfg.dt);
         }
     };
 
     for step in 1..=steps {
         kick(&x, &mut p);
         for (r, v) in x.iter_mut().zip(&p) {
-            *r = wrap(*r + cfg.dt * *v);
+            *r = wrap(*r + cfg.dt * *v, cfg.half);
         }
         kick(&x, &mut p);
         world.step();
@@ -68,6 +75,83 @@ fn check_direct(initial: &[(usize, DVec3, DVec3)], steps: usize) {
             assert!(
                 dx < 1e-10 && dp < 1e-10,
                 "step {step}, particle {i}: dx={dx:e}, dp={dp:e}"
+            );
+        }
+    }
+    world
+}
+
+fn random_vector(rng: &mut SmallRng) -> DVec3 {
+    DVec3::from_array(rng.random()) * 2.0 - 1.0
+}
+
+#[test]
+fn seeded_periodic_grid_matches_direct_sum_through_rebuild() {
+    // Box width 12 and buffered radius 2.5 give four cells per axis.
+    let mut initial = vec![
+        (PROTON, DVec3::splat(5.95), DVec3::ONE),
+        (ANTIPROTON, DVec3::splat(-5.4), DVec3::ZERO),
+    ];
+    let mut rng = SmallRng::seed_from_u64(917);
+    for i in 0..160 {
+        let kind = if i % 2 == 0 { PROTON } else { ANTIPROTON };
+        initial.push((
+            kind,
+            random_vector(&mut rng) * config().half,
+            random_vector(&mut rng),
+        ));
+    }
+    let mut world = check_direct(&initial, 20);
+    assert!(world.x[0].max_element() < 0.0, "expected a corner crossing");
+    assert!(
+        world.stats().rebuilds > 1,
+        "expected a rebuild after motion"
+    );
+}
+
+#[test]
+fn parallel_periodic_grid_matches_pair_count_and_sampled_forces() {
+    const SIDE: usize = 17;
+    const SPACING: f64 = 1.6;
+    let cfg = Config {
+        half: SIDE as f64 * SPACING / 2.0,
+        ..config()
+    };
+    let mut world = World::new(cfg, 42);
+    let mut rng = SmallRng::seed_from_u64(203);
+    // Jitter breaks force symmetry but keeps just the six axial neighbors
+    // inside the cutoff, including across the periodic faces.
+    for i in 0..SIDE.pow(3) {
+        let cell = dvec3(
+            (i % SIDE) as f64,
+            (i / SIDE % SIDE) as f64,
+            (i / SIDE.pow(2)) as f64,
+        );
+        let x = (cell + 0.5) * SPACING - cfg.half + random_vector(&mut rng) * 0.04;
+        let kind = if i % 2 == 0 { PROTON } else { ANTIPROTON };
+        world.add(kind, x, DVec3::ZERO);
+    }
+
+    // Exercise both parallel passes even on single-core test hosts.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let x = world.x.clone();
+    pool.install(|| {
+        assert_eq!(world.stats().pairs, 3 * SIDE.pow(3));
+        world.step();
+    });
+
+    // Starting at rest, the drift gives F(0) = 2 dx / dt² for unit mass.
+    // Sample both sides of each block boundary and the partial block's end.
+    for i in (0..x.len()).step_by(512) {
+        for j in [i, (i + 511).min(x.len() - 1)] {
+            let expected = direct_force(cfg, &world.kind, &x, j);
+            let actual = 2.0 * (world.x[j] - x[j]) / cfg.dt.powi(2);
+            assert!(
+                actual.distance(expected) < 1e-10,
+                "particle {j}: {actual:?} vs {expected:?}"
             );
         }
     }
